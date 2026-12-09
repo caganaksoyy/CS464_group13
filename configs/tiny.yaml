@@ -14,8 +14,18 @@ data:
     hop_train_s: 2.5
     hop_eval_s: 5.0
     min_notes: 3
+  protocol:
+    work_aliases_file: work_aliases_tiny.yaml
 
 xgb:
   params:
     n_estimators: 50
     early_stopping_rounds: 10
+  search:
+    n_trials: 2
+    n_classes: 3
+
+baselines:
+  logreg:
+    C_grid: [0.1, 1.0]
+    max_iter: 500

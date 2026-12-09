@@ -42,11 +42,23 @@ def package_versions(names: list[str] | None = None) -> dict[str, str | None]:
 
 
 def gpu_info() -> dict[str, Any]:
-    """GPU name and memory via torch, if torch and a GPU are available."""
-    try:
-        import torch
-    except ImportError:
-        return {"cuda_available": False, "note": "torch not installed"}
+    """GPU name and memory: via torch if it is already imported, else via nvidia-smi.
+
+    torch is not imported here: on macOS, loading torch's OpenMP runtime before
+    xgboost's crashes the process (D-025), and most notebooks never need torch.
+    """
+    torch = sys.modules.get("torch")
+    if torch is None:
+        try:
+            line = subprocess.run(
+                ["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip().splitlines()[0]
+        except (OSError, subprocess.CalledProcessError, IndexError):
+            return {"cuda_available": False}
+        name, memory_mb = (part.strip() for part in line.split(","))
+        return {"cuda_available": True, "name": name,
+                "memory_gb": round(float(memory_mb) / 1024, 1), "source": "nvidia-smi"}
     if not torch.cuda.is_available():
         return {"cuda_available": False}
     props = torch.cuda.get_device_properties(0)

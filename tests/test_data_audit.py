@@ -165,7 +165,7 @@ def test_overlap_and_album_report(meta: pd.DataFrame) -> None:
     assert (ov.values == ov.values.T).all()
     assert (np.diag(ov.values) == 5).all()
     rep = md.album_report(meta, COLS)
-    assert rep["album_column_present"] and rep["n_albums"] == 7   # 3 pianists x 2 composers + 1 compilation
+    assert rep["album_column_present"] and rep["n_albums"] == 16  # 3 pianists x 5 works + 1 compilation
 
 
 def test_schema_report(meta: pd.DataFrame) -> None:

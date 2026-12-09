@@ -8,6 +8,8 @@ Two kinds:
 
 * :func:`group_split` -- whole groups (works, D-013) go to one side, so the test set
   only contains compositions never seen in training. This is the real task.
+* :func:`stratified_group_split` -- like :func:`group_split`, but per pianist, for
+  groups owned by one pianist (albums); keeps every pianist near 70/15/15.
 * :func:`random_split` -- performances are shuffled per pianist, ignoring groups. The
   same piece (and re-releases of the same recording) can then appear on both sides;
   it exists to measure that leakage (D-016).
@@ -51,9 +53,12 @@ def missing_pianists(split_df: pd.DataFrame) -> dict[str, list[str]]:
 
 
 def _greedy_group_assignment(sizes: pd.Series, targets: np.ndarray,
-                             rng: np.random.Generator) -> dict[object, str]:
-    """Shuffle groups, then give each one to the split furthest below its target size."""
-    order = rng.permutation(len(sizes))
+                             rng: np.random.Generator,
+                             order: np.ndarray | None = None) -> dict[object, str]:
+    """Shuffle groups (unless ``order`` is given), then give each one to the split
+    furthest below its target size."""
+    if order is None:
+        order = rng.permutation(len(sizes))
     filled = np.zeros(3)
     assignment: dict[object, str] = {}
     for i in order:
@@ -87,6 +92,42 @@ def group_split(df: pd.DataFrame, *, perf_col: str, label_col: str, group_col: s
                       f"from {missing}; retrying", stacklevel=2)
     raise RuntimeError(f"group_split seed={seed}: no draw in {max_attempts} attempts had "
                        "every pianist in train, val and test")
+
+
+def stratified_group_split(df: pd.DataFrame, *, perf_col: str, label_col: str,
+                           group_col: str, fractions: list[float], seed: int,
+                           max_attempts: int = 100) -> pd.DataFrame:
+    """Group-disjoint split done separately per pianist, for groups that belong to one
+    pianist only (albums, D-021).
+
+    Each pianist's groups are assigned greedily towards that pianist's own 70/15/15
+    targets. Groups bigger than half the pianist's smallest target (large re-release
+    families) go first, largest first, so they cannot overshoot val or test; the rest
+    follow in seeded random order. Redraws and failure work as in :func:`group_split`.
+    """
+    f = _check_fractions(fractions)
+    if (df.groupby(group_col)[label_col].nunique() > 1).any():
+        raise ValueError(f"Every {group_col} must belong to a single {label_col}")
+    for attempt in range(max_attempts):
+        rng = np.random.default_rng([seed, attempt])
+        assignment: dict[object, str] = {}
+        for _, g in df.groupby(label_col, sort=True):
+            sizes = g.groupby(group_col).size()
+            order = rng.permutation(len(sizes))
+            values = sizes.to_numpy()[order]
+            big = values > 0.5 * f.min() * len(g)
+            order = np.r_[order[big][np.argsort(-values[big], kind="stable")], order[~big]]
+            assignment.update(_greedy_group_assignment(sizes, f * len(g), rng, order))
+        out = _frame(df, perf_col, label_col, group_col,
+                     df[group_col].map(assignment).to_numpy())
+        missing = {s: p for s, p in missing_pianists(out).items() if p}
+        if not missing:
+            out.attrs["attempt"] = attempt
+            return out
+        warnings.warn(f"stratified_group_split seed={seed} attempt={attempt}: pianists "
+                      f"missing from {missing}; retrying", stacklevel=2)
+    raise RuntimeError(f"stratified_group_split seed={seed}: no draw in {max_attempts} "
+                       "attempts had every pianist in train, val and test")
 
 
 def random_split(df: pd.DataFrame, *, perf_col: str, label_col: str, group_col: str,

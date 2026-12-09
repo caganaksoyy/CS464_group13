@@ -1,0 +1,6 @@
+# Cheap reference models on the handcrafted features (notebook 02, D-024).
+# Logistic regression: median imputation + standardisation fitted on train only,
+# balanced class weights, C chosen on validation performance macro-F1.
+logreg:
+  C_grid: [0.001, 0.01, 0.1, 1.0, 10.0]
+  max_iter: 2000

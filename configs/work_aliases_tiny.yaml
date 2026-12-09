@@ -1,0 +1,4 @@
+# Tiny-mode stand-in for work_aliases.yaml: merges two synthetic works so the alias
+# path runs end to end in the tests.
+aliases:
+  "Fake_Composer_B/Nocturne_Op.9": "Fake_Composer_B/Ballade_No.1"

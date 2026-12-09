@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import os
 import random
+import sys
 
 import numpy as np
 
 
 def seed_everything(seed: int, deterministic: bool = False) -> int:
-    """Seed Python, NumPy and (if installed) PyTorch.
+    """Seed Python, NumPy and (if already imported) PyTorch.
 
     Args:
         seed: the seed to use.
@@ -23,9 +24,8 @@ def seed_everything(seed: int, deterministic: bool = False) -> int:
     os.environ["PYTHONHASHSEED"] = str(seed)
     random.seed(seed)
     np.random.seed(seed)
-    try:
-        import torch
-    except ImportError:
+    torch = sys.modules.get("torch")   # never imported here, see logging.gpu_info
+    if torch is None:
         return seed
     torch.manual_seed(seed)
     torch.cuda.manual_seed_all(seed)

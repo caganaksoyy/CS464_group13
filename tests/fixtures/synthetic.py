@@ -108,8 +108,10 @@ def make_fake_atepp(out_dir: str | Path, seed: int = 0) -> Path:
     """Write ``<out_dir>/raw/ATEPP-synthetic.zip`` and return its path.
 
     Each pianist plays an overlapping subset of the works. A few rows get quality
-    tags, one recording is duplicated on a second album (near-duplicate check) and
-    ``repeats.csv`` lists one removed id.
+    tags, one recording is re-released on a compilation album as a second transcription
+    (same notes, onsets jittered by a few ms, velocities scaled, like a remaster) and
+    ``repeats.csv`` lists one removed id. Every (pianist, work) is its own album, dated
+    by pianist and work.
     """
     out_dir = Path(out_dir)
     rng = np.random.default_rng(seed)
@@ -120,7 +122,7 @@ def make_fake_atepp(out_dir: str | Path, seed: int = 0) -> Path:
         style = STYLES[pianist]
         # every pianist skips one work, so overlap is partial
         works = [w for i, w in enumerate(WORKS) if i != (p_idx * 2) % len(WORKS)]
-        for composer, work, movements in works:
+        for w_idx, (composer, work, movements) in enumerate(works):
             for movement in movements:
                 comp_id = [f"{c}/{w}/{m}" for c, w, ms in WORKS for m in ms].index(
                     f"{composer}/{work}/{movement}")
@@ -141,8 +143,8 @@ def make_fake_atepp(out_dir: str | Path, seed: int = 0) -> Path:
                     "midi_path": rel,
                     "youtube_links": f"https://www.youtube.com/watch?v=fake{perf_id}",
                     "quality": "", "perf_id": perf_id,
-                    "album": f"{pianist} plays {composer.replace('_', ' ')}",
-                    "album_date": f"{1960 + 10 * p_idx}-01-01", "repetition": "",
+                    "album": f"{pianist} plays {work.replace('_', ' ')}",
+                    "album_date": f"{1960 + 10 * p_idx + 3 * w_idx}-01-01", "repetition": "",
                 })
     df = pd.DataFrame(rows, columns=METADATA_COLUMNS)
     # quality tags on a few rows
@@ -151,12 +153,19 @@ def make_fake_atepp(out_dir: str | Path, seed: int = 0) -> Path:
         df.loc[i % len(df), "quality"] = tag
     # near-duplicate: the same recording re-released on a compilation album
     dup = df.iloc[3].copy()
+    remaster = pretty_midi.PrettyMIDI(io.BytesIO(files[df.iloc[3]["midi_path"]]))
+    for note in remaster.instruments[0].notes:
+        shift = rng.normal(0, 0.004)
+        note.start, note.end = max(note.start + shift, 0.0), note.end + shift
+        note.velocity = int(np.clip(round(note.velocity * 0.85), 1, 127))
+    buf = io.BytesIO()
+    remaster.write(buf)
     dup["perf_id"] = f"{perf_counter:05d}"
     dup["album"] = "Greatest Hits (compilation)"
     dup["album_date"] = "1999"
     dup["track_duration"] = round(float(dup["track_duration"]) * 1.002, 3)
     dup_rel = dup["midi_path"].rsplit("/", 1)[0] + f"/{dup['perf_id']}.mid"
-    files[dup_rel] = files[df.iloc[3]["midi_path"]]
+    files[dup_rel] = buf.getvalue()
     dup["midi_path"] = dup_rel
     df = pd.concat([df, dup.to_frame().T], ignore_index=True)
 

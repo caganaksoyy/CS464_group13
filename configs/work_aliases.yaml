@@ -1,0 +1,19 @@
+# Work folders of ATEPP that hold the same work under two names (D-019).
+# Each alias folder is mapped to one canonical folder (`alias: canonical`); protocol v2
+# groups the work-disjoint split by the canonical key, so the two folders can no longer
+# land on different sides.
+#
+# How the list was made: folder names of the same composer sharing a catalog number
+# (Op., K., BWV, ...) were listed and checked by hand against their movement folders.
+# Kept apart on purpose, because they are different pieces of one opus:
+#   Chopin Op. 9 No. 1 / No. 2 / No. 3, Op. 40 No. 1 / No. 2, Op. 72 No. 1 / No. 2.
+# A second check aligned the notes of every same-pianist pair of recordings in two
+# different folders whose durations differ by < 0.5 % (N=10 pianists): the only
+# recording stored twice is Ashkenazy's Prelude Op. 28 No. 2 (perf 10017 / 10312),
+# which the first alias below covers.
+aliases:
+  "Frederic_Chopin/Prelude,_Op._28": "Frederic_Chopin/24_Préludes,_Op._28"
+  "Frederic_Chopin/Barcarolle_Op._60": "Frederic_Chopin/Barcarolle_in_F-Sharp_Major,_Op._60"
+  'Frederic_Chopin/Polonaise_No.6_in_A_flat,_Op.53_-"Heroic"': "Frederic_Chopin/Polonaise_in_A-Flat_Major,_Op._53"
+  "Wolfgang_Amadeus_Mozart/Piano_Sonata_No._18_in_D,_K.576": "Wolfgang_Amadeus_Mozart/Piano_Sonata_No.18_in_D,_K.576"
+  "Sergei_Rachmaninoff/Daisies,_Op.38,_No.3": "Sergei_Rachmaninoff/Six_Songs,_Op.38"

@@ -9,21 +9,28 @@ Chords are onset clusters: a new chord starts when a note begins more than
 ``CHORD_WINDOW_S`` after the first note of the current chord (anchored, so fast runs are
 not chained into one chord). Pedal features use on-time and press value only, because
 ATEPP stores every press as a (value > 0, then 0) pair (D-017).
+
+Two feature versions exist. Version 1 is the progress-report table. Version 2 (D-020)
+fixes two details: a pedal already down when a window starts counts towards the on-time
+but not as a press, and rates of a performance shorter than one window are divided by
+its real duration (``Segment.span_s``) instead of the window length.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
 
-from pianist_id.data.midi_io import load_performance
+from pianist_id.data.midi_io import Performance, load_performance
 from pianist_id.data.segments import Segment, segment_performance
 
 CHORD_WINDOW_S = 0.05
 TEMPO_SUBWINDOW_S = 2.0
 PEDAL_CCS = {64: "sustain", 67: "soft"}
+FEATURE_VERSIONS = (1, 2)
 
 FEATURE_GROUPS: dict[str, str] = {
     **{f"vel_{k}": "dynamics" for k in ("mean", "std", "p10", "p50", "p90", "iqr")},
@@ -79,30 +86,41 @@ def chord_ids(onsets: np.ndarray, window_s: float = CHORD_WINDOW_S) -> np.ndarra
     return ids
 
 
-def _pedal_features(events: np.ndarray | None, length_s: float, prefix: str) -> dict[str, float]:
+def _pedal_features(events: np.ndarray | None, length_s: float, prefix: str,
+                    held: bool = False) -> dict[str, float]:
+    """``held``: the first event is the synthetic press of a pedal already down at time
+    0; it adds to the on-time but is not counted as a press (version 2)."""
     out = {f"{prefix}_on_frac": 0.0, f"{prefix}_press_rate": 0.0,
            f"{prefix}_press_dur_log_mean": np.nan, f"{prefix}_value_mean": np.nan}
     if events is None or not len(events):
         return out
     t, v = events[:, 0].astype(np.float64), events[:, 1]
     starts, durs, values = [], [], []
+    held_dur = 0.0
     for i in np.flatnonzero(v > 0):
         release = t[i + 1] if i + 1 < len(t) else length_s
+        if held and i == 0:
+            held_dur = max(min(release, length_s) - t[i], 0.0)
+            continue
         starts.append(t[i])
         durs.append(min(release, length_s) - t[i])
         values.append(v[i])
+    out[f"{prefix}_on_frac"] = float(held_dur / length_s)
     if not starts:
         return out
     durs_arr = np.clip(np.asarray(durs), 0.0, None)
-    out[f"{prefix}_on_frac"] = float(durs_arr.sum() / length_s)
+    out[f"{prefix}_on_frac"] = float((durs_arr.sum() + held_dur) / length_s)
     out[f"{prefix}_press_rate"] = len(starts) / length_s
     out[f"{prefix}_press_dur_log_mean"] = float(np.mean(np.log(durs_arr + 1e-3)))
     out[f"{prefix}_value_mean"] = float(np.mean(values))
     return out
 
 
-def segment_features(seg: Segment) -> dict[str, float]:
+def segment_features(seg: Segment, version: int = 1) -> dict[str, float]:
     """All features of :data:`FEATURE_NAMES` for one segment (NaN where undefined)."""
+    if version not in FEATURE_VERSIONS:
+        raise ValueError(f"Unknown feature version {version}; known: {FEATURE_VERSIONS}")
+    span = seg.length_s if version == 1 else seg.span_s
     notes = seg.notes.astype(np.float64)
     onset, offset, pitch, vel = notes.T
     dur = np.clip(offset - onset, 1e-4, None)
@@ -141,15 +159,15 @@ def segment_features(seg: Segment) -> dict[str, float]:
     f["async_std_ms"] = _nan_stat(np.std, spread_a)
     f["async_top_lead_ms"] = _nan_stat(np.mean, np.asarray(top_lead))
 
-    f["note_rate"] = len(onset) / seg.length_s
-    f["chord_rate"] = n_chords / seg.length_s
+    f["note_rate"] = len(onset) / span
+    f["chord_rate"] = n_chords / span
     ioi = np.diff(chord_onset)
     log_ioi = np.log(ioi[ioi > 0]) if len(ioi) else np.array([])
     f["ioi_log_mean"] = _nan_stat(np.mean, log_ioi)
     f["ioi_log_std"] = _nan_stat(np.std, log_ioi)
 
     # Equal, half-open sub-windows; a tail shorter than one sub-window is left out.
-    n_sub = int(seg.length_s // TEMPO_SUBWINDOW_S)
+    n_sub = int(span // TEMPO_SUBWINDOW_S)
     sub = (chord_onset // TEMPO_SUBWINDOW_S).astype(np.int64)
     rates = (np.bincount(sub[sub < n_sub], minlength=n_sub) / TEMPO_SUBWINDOW_S
              if n_sub >= 2 else np.array([]))
@@ -175,7 +193,8 @@ def segment_features(seg: Segment) -> dict[str, float]:
         f.update(art_ratio_log_median=np.nan, art_staccato_frac=np.nan, art_overlap_frac=np.nan)
 
     for cc, name in PEDAL_CCS.items():
-        f.update(_pedal_features(seg.pedals.get(cc), seg.length_s, name))
+        f.update(_pedal_features(seg.pedals.get(cc), span, name,
+                                 held=version >= 2 and seg.held.get(cc, False)))
 
     f.update(pitch_min=pitch.min(), pitch_max=pitch.max(), pitch_range=pitch.max() - pitch.min(),
              pitch_mean=pitch.mean(), pitch_std=pitch.std(), chord_size_mean=chord_size.mean())
@@ -183,17 +202,23 @@ def segment_features(seg: Segment) -> dict[str, float]:
 
 
 def performance_feature_rows(perf_id: str, midi_path: str | Path, length_s: float,
-                             hop_s: float, min_notes: int) -> list[dict[str, float | str]]:
-    """Parse one MIDI file and return one feature row per segment."""
-    perf = load_performance(midi_path)
+                             hop_s: float, min_notes: int, version: int = 1,
+                             loader: Callable[..., Performance] = load_performance
+                             ) -> list[dict[str, float | str]]:
+    """Parse one MIDI file (or fetch it with ``loader``) and return one row per segment."""
+    perf = loader(midi_path)
     return [{"perf_id": perf_id, "seg_idx": s.seg_idx, "start_s": s.start_s,
-             **segment_features(s)}
+             **segment_features(s, version)}
             for s in segment_performance(perf, length_s, hop_s, min_notes)]
 
 
 def build_feature_table(midi_files: dict[str, Path], length_s: float, hop_s: float,
-                        min_notes: int, progress_every: int = 500) -> pd.DataFrame:
+                        min_notes: int, progress_every: int = 500, version: int = 1,
+                        loader: Callable[..., Performance] = load_performance) -> pd.DataFrame:
     """Feature rows for every ``perf_id -> path`` in ``midi_files``.
+
+    ``loader`` turns a value of ``midi_files`` into a Performance; pass
+    ``NoteCache.get`` with ``{perf_id: perf_id}`` to read from the note cache.
 
     Files that fail to parse are skipped and listed in ``table.attrs["failed"]``.
     """
@@ -201,7 +226,8 @@ def build_feature_table(midi_files: dict[str, Path], length_s: float, hop_s: flo
     failed: dict[str, str] = {}
     for i, (perf_id, path) in enumerate(midi_files.items(), 1):
         try:
-            rows.extend(performance_feature_rows(perf_id, path, length_s, hop_s, min_notes))
+            rows.extend(performance_feature_rows(perf_id, path, length_s, hop_s, min_notes,
+                                                 version, loader))
         except Exception as e:  # noqa: BLE001 - corrupt files are reported, not fatal
             failed[perf_id] = f"{type(e).__name__}: {e}"
         if progress_every and i % progress_every == 0:
@@ -209,4 +235,15 @@ def build_feature_table(midi_files: dict[str, Path], length_s: float, hop_s: flo
     table = pd.DataFrame(rows, columns=INDEX_COLUMNS + FEATURE_NAMES)
     table["perf_id"] = table["perf_id"].astype(str)
     table.attrs["failed"] = failed
+    table.attrs["version"] = version
     return table
+
+
+def select_features(keep: list[str] | None = None, drop: list[str] | None = None) -> list[str]:
+    """Feature names whose group is in ``keep`` (all groups if None) and not in ``drop``."""
+    unknown = set(keep or []) | set(drop or [])
+    unknown -= set(FEATURE_GROUPS.values())
+    if unknown:
+        raise ValueError(f"Unknown feature groups: {sorted(unknown)}")
+    return [f for f, g in FEATURE_GROUPS.items()
+            if (keep is None or g in keep) and g not in (drop or [])]

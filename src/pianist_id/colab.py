@@ -49,8 +49,8 @@ def print_environment() -> None:
     gpu = info["gpu"]
     print(f"Python {info['python']} on {info['platform']}")
     if gpu.get("cuda_available"):
-        print(f"GPU: {gpu['name']} ({gpu['memory_gb']} GB), bf16={gpu['bf16_supported']}, "
-              f"CUDA {gpu['cuda_version']}")
+        details = ", ".join(f"{k}={gpu[k]}" for k in ("bf16_supported", "cuda_version") if k in gpu)
+        print(f"GPU: {gpu['name']} ({gpu['memory_gb']} GB)" + (f", {details}" if details else ""))
     else:
         print("GPU: none (CPU only)")
     installed = {k: v for k, v in info["packages"].items() if v is not None}

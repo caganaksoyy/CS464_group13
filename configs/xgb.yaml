@@ -13,3 +13,20 @@ params:
   tree_method: hist
   eval_metric: mlogloss
   n_jobs: -1
+
+# Random search on validation only (notebook 02, D-023). Trial 0 is `params` unchanged.
+# The objective is the mean over the split seeds of the val performance macro-F1 on the
+# N=`n_classes`, `split_kind` splits; the winner is then used for every N and split kind.
+search:
+  n_trials: 30
+  seed: 0
+  n_classes: 5
+  split_kind: work
+  objective: val_perf_macro_f1
+  space:
+    max_depth: {choice: [3, 4, 5, 6, 8, 10]}
+    learning_rate: {loguniform: [0.02, 0.2]}
+    min_child_weight: {loguniform: [1, 30]}
+    subsample: {uniform: [0.5, 1.0]}
+    colsample_bytree: {uniform: [0.3, 1.0]}
+    reg_lambda: {loguniform: [0.1, 30]}

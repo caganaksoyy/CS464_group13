@@ -7,26 +7,16 @@ with twice the recordings does not dominate the loss.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
 from sklearn.utils.class_weight import compute_sample_weight
 from xgboost import XGBClassifier
 
-from pianist_id.data.segments import on_eval_grid
-
-
-@dataclass
-class ExperimentResult:
-    metrics: dict[str, float]
-    classes: list[str]
-    perf_predictions: pd.DataFrame            # perf_id, true, pred, one column per class
-    confusion: pd.DataFrame                   # performance level, rows = true
-    feature_importance: pd.Series             # gain per feature
-    model: XGBClassifier = field(repr=False)
+from pianist_id import evaluation as ev
+from pianist_id.evaluation import (ExperimentResult, aggregate_by_performance,  # noqa: F401
+                                   summarize_runs)
 
 
 def train_xgb(X_train: np.ndarray, y_train: np.ndarray, X_val: np.ndarray, y_val: np.ndarray,
@@ -40,16 +30,18 @@ def train_xgb(X_train: np.ndarray, y_train: np.ndarray, X_val: np.ndarray, y_val
     return model
 
 
-def aggregate_by_performance(proba: np.ndarray, perf_ids: np.ndarray) -> pd.DataFrame:
-    """Mean log-probability per performance; rows indexed by perf_id."""
-    logp = pd.DataFrame(np.log(np.clip(proba, 1e-9, 1.0)))
-    logp["perf_id"] = perf_ids
-    return logp.groupby("perf_id").mean()
+def gain_importance(model: XGBClassifier, feature_names: list[str],
+                    at_best: bool = False) -> pd.Series:
+    """Total gain per feature (0 for features never used in a split).
 
-
-def gain_importance(model: XGBClassifier, feature_names: list[str]) -> pd.Series:
-    """Total gain per feature (0 for features never used in a split)."""
-    scores = model.get_booster().get_score(importance_type="total_gain")
+    ``at_best=False`` counts every boosting round, including the ``early_stopping_rounds``
+    rounds after the best one (the progress-report figure). ``at_best=True`` counts only
+    the rounds the model predicts with (D-022).
+    """
+    booster = model.get_booster()
+    if at_best:
+        booster = booster[: model.best_iteration + 1]
+    scores = booster.get_score(importance_type="total_gain")
     return pd.Series({name: scores.get(f"f{i}", 0.0) for i, name in enumerate(feature_names)})
 
 
@@ -59,68 +51,45 @@ def group_importance(importance: pd.Series, groups: dict[str, str]) -> pd.Series
     return (summed / summed.sum()).sort_values(ascending=False)
 
 
+def fit_and_score_val(prep: ev.Prepared, feature_names: list[str], params: dict[str, Any],
+                      seed: int) -> tuple[XGBClassifier, dict[str, float]]:
+    """Fit with early stopping on val and return val metrics only (never reads test)."""
+    model = train_xgb(prep.X("train", feature_names), prep.y("train"),
+                      prep.X("val", feature_names), prep.y("val"), params, seed)
+    val = ev.evaluate(model.predict_proba(prep.X("val", feature_names)), prep.parts["val"],
+                      prep.classes, prep.majority_class)
+    metrics = {f"val_{k}": v for k, v in val.metrics.items() if k not in ("chance",)}
+    metrics["best_iteration"] = int(model.best_iteration)
+    return model, metrics
+
+
 def run_experiment(features: pd.DataFrame, split_df: pd.DataFrame, feature_names: list[str],
                    params: dict[str, Any], seed: int, hop_train_s: float,
-                   hop_eval_s: float) -> ExperimentResult:
+                   hop_eval_s: float, importance_at_best: bool = False) -> ExperimentResult:
     """Train on the train split, early-stop on val, evaluate on test.
 
     ``features`` has one row per segment (``perf_id``, ``start_s``, features); val and
     test keep only the segments on the evaluation hop grid.
     """
-    table = features.merge(split_df[["perf_id", "pianist", "split"]], on="perf_id",
-                           how="inner")
-    classes = sorted(split_df["pianist"].unique())
-    label = {c: i for i, c in enumerate(classes)}
-    table["y"] = table["pianist"].map(label)
-    eval_grid = on_eval_grid(table["start_s"].to_numpy(), hop_eval_s, hop_train_s)
-    parts = {
-        "train": table[table["split"] == "train"],
-        "val": table[(table["split"] == "val") & eval_grid],
-        "test": table[(table["split"] == "test") & eval_grid],
-    }
-    X = {k: v[feature_names].to_numpy(np.float32) for k, v in parts.items()}
-    y = {k: v["y"].to_numpy() for k, v in parts.items()}
-
-    model = train_xgb(X["train"], y["train"], X["val"], y["val"], params, seed)
-    proba = model.predict_proba(X["test"])
-
-    perf = aggregate_by_performance(proba, parts["test"]["perf_id"].to_numpy())
-    perf.columns = classes
-    truth = parts["test"].groupby("perf_id")["y"].first().loc[perf.index].to_numpy()
-    pred = perf.to_numpy().argmax(axis=1)
-    seg_pred = proba.argmax(axis=1)
-
+    prep = ev.prepare(features, split_df, hop_train_s, hop_eval_s)
+    model, val_metrics = fit_and_score_val(prep, feature_names, params, seed)
+    test = ev.evaluate(model.predict_proba(prep.X("test", feature_names)), prep.parts["test"],
+                       prep.classes, prep.majority_class)
     metrics = {
-        "seg_acc": float(accuracy_score(y["test"], seg_pred)),
-        "seg_macro_f1": float(f1_score(y["test"], seg_pred, average="macro")),
-        "perf_acc": float(accuracy_score(truth, pred)),
-        "perf_macro_f1": float(f1_score(truth, pred, average="macro")),
-        "chance": 1.0 / len(classes),
-        "best_iteration": int(model.best_iteration),
-        **{f"n_seg_{k}": int(len(v)) for k, v in parts.items()},
-        "n_perf_test": int(len(perf)),
+        **{k: test.metrics[k] for k in ("seg_acc", "seg_macro_f1", "perf_acc",
+                                        "perf_macro_f1", "chance")},
+        "best_iteration": val_metrics.pop("best_iteration"),
+        **{f"n_seg_{k}": int(len(v)) for k, v in prep.parts.items()},
+        "n_perf_test": int(len(test.perf_predictions)),
+        "majority_rate": test.metrics["majority_rate"],
+        **val_metrics,
     }
-    perf_predictions = perf.reset_index()
-    perf_predictions.insert(1, "true", [classes[i] for i in truth])
-    perf_predictions.insert(2, "pred", [classes[i] for i in pred])
-    confusion = pd.DataFrame(confusion_matrix(truth, pred, labels=range(len(classes))),
-                             index=classes, columns=classes)
-    return ExperimentResult(metrics=metrics, classes=classes, perf_predictions=perf_predictions,
-                            confusion=confusion,
-                            feature_importance=gain_importance(model, feature_names),
+    return ExperimentResult(metrics=metrics, classes=prep.classes,
+                            perf_predictions=test.perf_predictions, confusion=test.confusion,
+                            feature_importance=gain_importance(model, feature_names,
+                                                               importance_at_best),
                             model=model)
 
 
 def per_class_f1(result: ExperimentResult) -> pd.Series:
-    p = result.perf_predictions
-    scores = f1_score(p["true"], p["pred"], labels=result.classes, average=None)
-    return pd.Series(scores, index=result.classes)
-
-
-def summarize_runs(rows: pd.DataFrame, by: list[str],
-                   metrics: tuple[str, ...] = ("perf_acc", "perf_macro_f1", "seg_acc")) -> pd.DataFrame:
-    """'mean ± std' over seeds for each combination of ``by`` columns."""
-    g = rows.groupby(by)[list(metrics)]
-    mean, std = g.mean(), g.std()
-    return pd.DataFrame({m: [f"{a:.3f} ± {b:.3f}" for a, b in zip(mean[m], std[m])]
-                         for m in metrics}, index=mean.index)
+    return ev.per_class_f1(result.perf_predictions, result.classes)

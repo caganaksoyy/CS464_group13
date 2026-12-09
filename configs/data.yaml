@@ -48,6 +48,15 @@ segments:
   hop_eval_s: 20.0
   min_notes: 10
 
+# Protocol v2 (notebooks 02-05). Notebook 01 keeps the progress-report protocol (v1).
+protocol:
+  name: v2                     # splits/v2/, results/v2/
+  feature_version: 2           # D-020: held pedal is not a press, short perfs use real length
+  work_aliases_file: work_aliases.yaml   # D-019
+  split_kinds: [work, random, album]     # D-021
+  recording_link_tol: 0.01     # re-release candidates: same pianist + work, durations within 1 %
+  recording_link_min_f1: 0.5   # candidates link albums only if their notes align (F1)
+
 audit:
   midi_sample_size: 300      # MIDI files parsed in notebook 00 for timing/pedal stats
   near_duplicate_tol: 0.01   # relative duration difference for near-duplicate flags

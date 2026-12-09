@@ -79,6 +79,18 @@ class SegmentsConfig:
 
 
 @dataclass
+class ProtocolConfig:
+    """Protocol v2 (D-019 to D-021); notebook 01 keeps protocol v1."""
+
+    name: str = "v2"                       # folder under splits/ and results/
+    feature_version: int = 2
+    work_aliases_file: str = "work_aliases.yaml"
+    split_kinds: list[str] = field(default_factory=lambda: ["work", "random", "album"])
+    recording_link_tol: float = 0.01       # relative duration difference
+    recording_link_min_f1: float = 0.5     # note alignment needed to link two albums
+
+
+@dataclass
 class AuditConfig:
     midi_sample_size: int = 300
     near_duplicate_tol: float = 0.01
@@ -94,6 +106,7 @@ class DataConfig:
     selection: SelectionConfig = field(default_factory=SelectionConfig)
     splits: SplitsConfig = field(default_factory=SplitsConfig)
     segments: SegmentsConfig = field(default_factory=SegmentsConfig)
+    protocol: ProtocolConfig = field(default_factory=ProtocolConfig)
     audit: AuditConfig = field(default_factory=AuditConfig)
 
 
