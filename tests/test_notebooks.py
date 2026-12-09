@@ -80,3 +80,52 @@ def test_notebook_02_protocol_v2(storage: Path) -> None:
     assert json.loads((storage / "splits" / "v2" / "MANIFEST.json").read_text()) == manifest
     assert json.loads((storage / "splits" / "v2_draws" / "MANIFEST.json").read_text()) == draws
 
+
+@pytest.mark.slow
+def test_notebooks_02_to_05_final_phase(storage: Path) -> None:
+    import pandas as pd
+    v2 = storage / "results" / "v2"
+    run_notebook("02_protocol_v2_classical.ipynb")
+
+    run_notebook("03_sequence_models.ipynb")
+    seq = v2 / "sequence"
+    summary = next((v2 / "sequence_summary").iterdir())
+    runs = pd.read_csv(summary / "runs.csv")
+    assert set(runs["model"]) == {"transformer", "cnn", "transformer_timing_only", "lstm"}
+    assert len(runs) == 4 * 3
+    for name in ("table_N3.csv", "per_pianist_f1.csv", "training_curves.png", "run_info.json"):
+        assert (summary / name).exists(), name
+    # test metrics only for the runs picked on validation (transformer: 2 lrs, 3 seeds)
+    assert len(list((seq / "transformer" / "N3_work").glob("lr*_seed0"))) == 2
+    assert len(list((seq / "transformer" / "N3_work").glob("*/test_metrics.json"))) == 3
+    # a rerun skips finished runs and gives the same table
+    run_notebook("03_sequence_models.ipynb")
+    again = sorted((v2 / "sequence_summary").iterdir())[-1]
+    pd.testing.assert_frame_equal(pd.read_csv(again / "runs.csv"), runs)
+
+    run_notebook("04_ablations.ipynb")
+    abl = next((v2 / "ablations").iterdir())
+    runs = pd.read_csv(abl / "runs.csv")
+    assert len(runs) == 8 * 2 * 3 and set(runs["split"]) == {"work", "album"}
+    assert (runs.groupby("feature_set")["n_features"].first()["content_only"]) == 6
+    for name in ("table_N3.csv", "drop_N3.csv", "per_pianist_f1_N3.csv", "per_pianist_f1.png",
+                 "draws_summary.csv", "draws.png", "run_info.json"):
+        assert (abl / name).exists(), name
+    draws = pd.read_csv(abl / "draws.csv")
+    assert sorted(draws["seed"]) == [0, 1, 2, 3] and draws["main_split"].sum() == 3
+    # seed 0 of the draws is the main work split, so the tuned full model gives the same result
+    main = runs.query("feature_set == 'full' and split == 'work' and seed == 0")["perf_acc"].item()
+    assert draws.query("seed == 0")["perf_acc"].item() == pytest.approx(main)
+
+    run_notebook("05_analyses.ipynb")
+    out = next((v2 / "analyses").iterdir())
+    for name in ("final_table.csv", "final_table.md", "album_effect.csv", "album_shared_share.csv",
+                 "accuracy_by_album_decade.csv", "accuracy_by_album_decade.png",
+                 "recording_sensitivity_groups.csv", "recording_sensitivity.png", "pianist_profile.csv",
+                 "permutation_importance_groups.csv", "permutation_importance.png",
+                 "shap_groups_by_pianist.csv", "shap_groups.png", "run_info.json"):
+        assert (out / name).exists(), name
+    final = pd.read_csv(out / "final_table.csv")
+    assert {"xgb_tuned", "transformer", "majority"} <= set(final["model"])
+    share = pd.read_csv(out / "album_shared_share.csv", index_col=0)
+    assert (share["album"] == 0).all()          # album-disjoint split shares no album group
