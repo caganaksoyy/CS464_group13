@@ -16,6 +16,7 @@ data:
     min_notes: 3
   protocol:
     work_aliases_file: work_aliases_tiny.yaml
+    draw_seeds: [0, 1, 2, 3]
 
 xgb:
   params:
@@ -46,3 +47,8 @@ sequence:
     cnn: {frames_per_s: 10, channels: [4, 8]}
     transformer_timing_only: {d_model: 16, layers: 1, heads: 2, ff: 32}
     lstm: {hidden: 16, layers: 1}
+
+ablations:
+  n_classes: [3]
+  draws:
+    n_classes: [3]

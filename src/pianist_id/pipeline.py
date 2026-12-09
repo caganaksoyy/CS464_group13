@@ -161,6 +161,36 @@ def load_split(cfg: DataConfig, n: int, kind: str, seed: int) -> pd.DataFrame:
     return pr.load_frozen_split(splits_dir(cfg), pr.split_name(n, kind, seed))
 
 
+def draws_dir(cfg: DataConfig) -> Path:
+    return paths.splits_dir() / f"{cfg.protocol.name}_draws"
+
+
+def freeze_draw_splits(meta: pd.DataFrame, features: pd.DataFrame, cfg: DataConfig,
+                       selected: dict[int, list[str]]) -> tuple[dict[str, Any], str]:
+    """Work-disjoint splits for every seed in ``protocol.draw_seeds`` (D-030), frozen in
+    their own folder so the main manifest, and every hash recorded from it, stays as is.
+    Seeds that are also main splits must give the same files; raises otherwise."""
+    splits = {}
+    for n, pianists in selected.items():
+        perfs = split_perfs(meta, features, cfg, pianists)
+        for seed in cfg.protocol.draw_seeds:
+            splits[pr.split_name(n, "work", seed)] = pr.make_split(
+                perfs, cfg.columns, "work", seed, cfg.splits.fractions)
+    info = {"protocol": cfg.protocol.name, "split_kind": "work",
+            "pianists": {str(n): p for n, p in selected.items()},
+            "fractions": cfg.splits.fractions, "seeds": cfg.protocol.draw_seeds}
+    manifest, status = pr.freeze_splits(splits, draws_dir(cfg), info)
+    main = pr.load_manifest(splits_dir(cfg))["splits"]
+    differ = sorted(name for name, e in manifest["splits"].items()
+                    if name in main and main[name]["sha256"] != e["sha256"])
+    if differ:
+        raise RuntimeError(f"Draw splits {differ} differ from the main frozen splits")
+    return manifest, status
+
+
+def load_draw_split(cfg: DataConfig, n: int, seed: int) -> pd.DataFrame:
+    return pr.load_frozen_split(draws_dir(cfg), pr.split_name(n, "work", seed))
+
 
 # ---- run folders ----------------------------------------------------------------------
 

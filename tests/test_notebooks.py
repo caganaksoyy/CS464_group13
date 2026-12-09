@@ -58,6 +58,10 @@ def test_notebook_02_protocol_v2(storage: Path) -> None:
     import pandas as pd
     manifest = json.loads((storage / "splits" / "v2" / "MANIFEST.json").read_text())
     assert len(manifest["splits"]) == 9                      # 3 kinds x 3 seeds, N=3
+    draws = json.loads((storage / "splits" / "v2_draws" / "MANIFEST.json").read_text())
+    assert sorted(draws["splits"]) == [f"N3_work_seed{s}" for s in range(4)]
+    for name in ("N3_work_seed0", "N3_work_seed2"):           # shared seeds = main splits
+        assert draws["splits"][name]["sha256"] == manifest["splits"][name]["sha256"]
     run_dir = next((storage / "results" / "v2" / "baselines").iterdir())
     runs = pd.read_csv(run_dir / "runs.csv")
     assert set(runs["model"]) == {"majority", "logreg", "xgb_default", "xgb_tuned"}
@@ -74,4 +78,5 @@ def test_notebook_02_protocol_v2(storage: Path) -> None:
     # a second run verifies the frozen splits instead of rewriting them
     run_notebook("02_protocol_v2_classical.ipynb")
     assert json.loads((storage / "splits" / "v2" / "MANIFEST.json").read_text()) == manifest
+    assert json.loads((storage / "splits" / "v2_draws" / "MANIFEST.json").read_text()) == draws
 

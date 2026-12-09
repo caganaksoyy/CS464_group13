@@ -88,6 +88,7 @@ class ProtocolConfig:
     split_kinds: list[str] = field(default_factory=lambda: ["work", "random", "album"])
     recording_link_tol: float = 0.01       # relative duration difference
     recording_link_min_f1: float = 0.5     # note alignment needed to link two albums
+    draw_seeds: list[int] = field(default_factory=lambda: list(range(10)))   # D-030
 
 
 @dataclass

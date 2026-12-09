@@ -1,0 +1,23 @@
+# Feature-group ablations with the tuned XGBoost (notebook 04, D-028). Each set is
+# retrained on the frozen v2 splits with early stopping on val; test is evaluated once.
+# `velocity` = dynamics + melody_emphasis (every feature computed from MIDI velocity).
+# Pedal and velocity depend most on recording and transcription conditions, so the
+# sets without them test how much of the accuracy could come from those conditions.
+
+n_classes: [5]
+split_kinds: [work, album]
+feature_sets:
+  full: {}
+  no_content: {drop: [content]}
+  content_only: {keep: [content]}
+  no_pedal: {drop: [pedal]}
+  no_dynamics: {drop: [dynamics]}
+  no_velocity: {drop: [dynamics, melody_emphasis]}
+  no_pedal_no_velocity: {drop: [pedal, dynamics, melody_emphasis]}
+  timing_only: {keep: [timing, tempo_variability, asynchrony, articulation]}
+
+# D-030: how much the work-disjoint result depends on which works are drawn for test.
+# Tuned XGBoost, all features, on the work splits of every seed in data.protocol.draw_seeds
+# (frozen in splits/v2_draws/ by notebook 02; seeds 0-2 equal the main splits).
+draws:
+  n_classes: [5, 10]
