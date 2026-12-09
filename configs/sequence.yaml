@@ -1,0 +1,51 @@
+# PyTorch sequence models (notebook 03, D-026, D-027). Same segments, frozen v2 splits,
+# seeds, class weighting and performance aggregation as the feature models.
+# `lr_grid`: learning rates tried on the first seed; the best on validation performance
+# macro-F1 is used for every seed.
+
+device: auto                 # cuda if available, else cpu
+n_classes: 5
+split_kinds: [work]
+run_order: [transformer, cnn, transformer_timing_only, lstm]
+
+common:
+  batch_size: 64
+  max_epochs: 25
+  patience: 5                # epochs without a better val performance macro-F1
+  weight_decay: 0.01
+  warmup_steps: 500
+  grad_clip: 1.0
+  num_workers: 2
+  amp: true                  # float16 autocast on CUDA
+  max_notes: 512             # notes per 20 s segment; 0.2 % of segments have more
+
+models:
+  transformer:
+    arch: transformer
+    lr_grid: [3.0e-4, 1.0e-3]
+    d_model: 128
+    layers: 4
+    heads: 4
+    ff: 256
+    dropout: 0.1
+  cnn:
+    arch: cnn
+    lr_grid: [1.0e-3, 3.0e-3]
+    frames_per_s: 50
+    channels: [32, 64, 128, 128]
+    dropout: 0.3
+  transformer_timing_only:   # input ablation: no velocity, no pedal
+    arch: transformer
+    lr_grid: [3.0e-4, 1.0e-3]
+    d_model: 128
+    layers: 4
+    heads: 4
+    ff: 256
+    dropout: 0.1
+    inputs: {velocity: false, pedal: false}
+  lstm:
+    arch: lstm
+    lr_grid: [1.0e-3]
+    hidden: 128
+    layers: 2
+    dropout: 0.3

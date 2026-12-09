@@ -256,6 +256,19 @@ def run_feature_model(model: str, features: pd.DataFrame, split_df: pd.DataFrame
     raise ValueError(f"Unknown model {model!r}")
 
 
+def collect_sequence_runs(out_dir: Path) -> pd.DataFrame:
+    """Every finished, selected sequence-model run under ``out_dir`` (notebook 03): one
+    row per ``test_metrics.json``. Kept here so reading results never imports torch."""
+    rows = []
+    for path in sorted(out_dir.glob("*/N*_*/lr*_seed*/test_metrics.json")):
+        model, nk, run = path.parts[-4], path.parts[-3], path.parts[-2]
+        n, kind = nk[1:].split("_", 1)
+        lr, seed = run[2:].split("_seed")
+        rows.append({"model": model, "N": int(n), "split": kind, "seed": int(seed),
+                     "lr": float(lr), "run_dir": str(path.parent), **read_json(path)})
+    return pd.DataFrame(rows)
+
+
 def write_summary(run_dir: Path, runs: pd.DataFrame, by: list[str]) -> pd.DataFrame:
     """Mean and std over seeds of the report metrics, as CSV and JSON."""
     metrics = ["perf_acc", "perf_macro_f1", "seg_acc", "seg_macro_f1", "majority_rate", "chance"]
