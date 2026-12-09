@@ -32,10 +32,10 @@
    ```
    MyDrive/pianist-id/
    ├── raw/        ATEPP zip (downloaded automatically if missing)
-   ├── cache/      parsed note/pedal arrays (later milestones)
-   ├── splits/     split CSVs (notebook 01)
-   ├── features/   feature tables (notebook 01)
-   └── results/    one folder per experiment/run (audit, xgb_baseline, ...)
+   ├── cache/      notes.npz: every parsed performance (notebook 02)
+   ├── splits/     v1 split CSVs (notebook 01); v2/ frozen splits + MANIFEST.json (notebook 02)
+   ├── features/   feature tables (v1: notebook 01, v2: notebook 02)
+   └── results/    audit/, xgb_baseline/ (v1, progress report), v2/ (notebooks 02-05)
    ```
 
 ## Opening a notebook
@@ -74,4 +74,22 @@ If you changed code on GitHub during a session, re-run the setup cell and then
 |---|---|---|
 | 00 data audit | CPU | ~2–5 min |
 | 01 XGBoost baseline | CPU | features ~5 min (first run, then cached); 24 fits ~10–15 min (N=10 part optional via `RUN_N10`) |
-| (later notebooks) | see each notebook's header | |
+| 02 protocol v2 + classical models | CPU | note cache + features ~10 min (first run); baselines ~30 min; search ~60–90 min; tuned ~20 min |
+| 03 sequence models | **GPU (T4)** | ~2–3 h for 13 training runs; checkpoints every epoch |
+| 04 ablations | CPU | 48 fits, ~40–60 min; split-draw variance 20 fits, ~30–45 min (`RUN_DRAWS`) |
+| 05 analyses | CPU | ~10–15 min |
+
+Run them in this order: 02 first (it freezes the splits everything else uses), then 03
+and 04 in any order (they can run at the same time in two Colab sessions, one GPU and
+one CPU), then 05.
+
+## After a disconnect
+
+- **02 and 04:** set `RESUME = "<run folder name>"` (printed at the top of the
+  training cell, e.g. `20261210-101500`) and run all cells; finished fits are skipped.
+  The XGBoost search always resumes from `results/v2/xgb_search/trials.csv`.
+- **03:** just run all cells again. Finished runs are skipped and an interrupted run
+  continues from its last epoch (`last.pt` on Drive).
+- Frozen splits are never rewritten: notebook 02 checks the regenerated splits against
+  `splits/v2/MANIFEST.json` and stops if they differ. The same holds for the extra
+  work-split draws in `splits/v2_draws/`.
