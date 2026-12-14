@@ -81,6 +81,10 @@ Performance-level metrics on the test set, mean ± std over seeds 0/1/2. A perfo
 Chance is 0.20 (N=5) and 0.10 (N=10). Sequence models were run for N=5 on the work split only.
 Over ten work-disjoint split draws (seeds 0-9) tuned XGBoost reaches 0.790 ± 0.038 (N=5, range 0.740-0.849) and 0.720 ± 0.043 (N=10).
 
+![Model comparison, N=5, work-disjoint](docs/figures/final/models_n5.png)
+
+![Ten work-disjoint split draws](docs/figures/final/draws.png)
+
 ### Leakage: random vs work vs album split (tuned XGBoost, accuracy)
 
 | N | Random | Work-disjoint | Album-disjoint |
@@ -88,7 +92,11 @@ Over ten work-disjoint split draws (seeds 0-9) tuned XGBoost reaches 0.790 ± 0.
 | 5 | 0.851 ± 0.005 | 0.814 ± 0.049 | 0.555 ± 0.033 |
 | 10 | 0.799 ± 0.012 | 0.743 ± 0.017 | 0.548 ± 0.013 |
 
+![Tuned XGBoost on the three splits](docs/figures/final/splits.png)
+
 In the work-disjoint test sets 90.5 % of the performances come from an album group that is also in training; they are recognised 82.8 % of the time, against 68.1 % for albums unseen in training (difference 14.7 points, 95 % bootstrap CI 7.3-22.1). CNN and Transformer show the same gap.
+
+![Album seen vs unseen in training](docs/figures/final/album_effect.png)
 
 ### Feature-group ablations (tuned XGBoost, N=5, macro-F1)
 
@@ -102,12 +110,24 @@ In the work-disjoint test sets 90.5 % of the performances come from an album gro
 | no pedal, no velocity | 0.594 | 0.466 |
 | timing only | 0.577 | 0.489 |
 
+![Feature-group ablations](docs/figures/final/ablations.png)
+
 ### Findings
 
 - Pianists can be identified on unseen compositions well above chance (0.81 for N=5, 0.74 for N=10); XGBoost on handcrafted features beats the CNN, LSTM and Transformer at this data size.
 - Part of the accuracy comes from the recording: on unseen albums accuracy drops to 0.55. In 736 re-released copies of the same recording, pedal and velocity features change with the copy while timing features do not (median between-copy / between-performance variance: pedal 0.096, timing 0.001).
 - A genuine style signal remains: timing and articulation alone reach 0.58 (work) and 0.49 (album) macro-F1.
 - Richter is the hardest pianist (varied, often live recordings); Schiff is the easiest on the work split (F1 0.92) but drops most on unseen albums (0.45).
+
+### More figures
+
+| Recording sensitivity (re-release pairs) | Grouped permutation importance |
+|---|---|
+| ![](docs/figures/final/recording_sensitivity.png) | ![](docs/figures/final/permutation_importance.png) |
+
+| SHAP per feature group and pianist | Sequence-model training curves |
+|---|---|
+| ![](docs/figures/final/shap_groups.png) | ![](docs/figures/final/training_curves.png) |
 
 ### Progress report (protocol v1, notebook 01)
 
