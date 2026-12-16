@@ -9,7 +9,18 @@ articulation, pedalling). Test sets contain only compositions never seen in trai
 
 Data: ATEPP v1.2 (Zhang et al., ISMIR 2022), performance MIDI transcribed from audio.
 
-**Status:** Final. Protocol v2, all models, ablations and confound analyses have been run on Colab (notebooks 02-05, saved with their outputs). The final report and presentation summarise the results below.
+**Status:** Final. Protocol v2, all models, ablations and confound analyses have been run on Colab (notebooks 02-06, saved with their outputs). The final report and presentation summarise the results below.
+
+| Notebook | Phase | What it does |
+|---|---|---|
+| `00_setup_and_data_audit` | Milestone 1 | data audit: filtering, per-pianist statistics, duplicates |
+| `01_xgboost_baseline` | Milestone 2 | progress-report XGBoost demo (protocol v1) |
+| `02_protocol_v2_classical` | Final | protocol v2 (frozen splits), majority / logistic regression / XGBoost + search |
+| `03_sequence_models` | Final | CNN, LSTM, Transformer, timing-only Transformer (GPU) |
+| `03b_cnn_full_training` | Final | CNN trained the full 25 epochs (patience 25) |
+| `04_ablations` | Final | feature-group ablations, ten split draws |
+| `05_analyses` | Final | album effect, re-release experiment, importance, SHAP |
+| `06_ta_feedback` | Final | feature distributions and statistics; LSTM hidden-size x learning-rate grid with loss analysis |
 
 ## Repository layout
 
@@ -30,7 +41,7 @@ src/pianist_id/     the library the notebooks import
 notebooks/          what you run on Colab (orchestration, plots, commentary)
 tests/              pytest unit tests + notebook smoke runs on synthetic data
 docs/               DATA_NOTES, DECISIONS, COLAB instructions
-report/             report material (later milestones)
+report/             final report (LaTeX source, figures, PDF)
 ```
 
 ## Running on Colab
@@ -62,7 +73,7 @@ different styles) and run every notebook top to bottom in tiny mode
 
 ## Results
 
-Final runs on Colab (protocol v2, commit `c8b56f9`; run folders `results/v2/baselines/20261213-225321`, `sequence_summary/20261214-095744`, `ablations/20261214-150130`, `analyses/20261214-172834`).
+Final runs on Colab (protocol v2, commit `c8b56f9`; run folders `results/v2/baselines/20261213-225321`, `sequence_summary/20261214-095744`, `ablations/20261214-150130`, `analyses/20261214-172834`; after the TA feedback `sequence_summary/20261216-000310` (CNN, 25 epochs) and `ta_feedback/20261216-055117` (notebook 06)).
 Performance-level metrics on the test set, mean ± std over seeds 0/1/2. A performance's pianist is the class with the highest mean segment log-probability.
 
 ### Main result: unseen compositions (work-disjoint split)
@@ -73,8 +84,10 @@ Performance-level metrics on the test set, mean ± std over seeds 0/1/2. A perfo
 | Logistic regression | 0.665 ± 0.032 | 0.649 ± 0.022 | 0.513 ± 0.043 | 0.561 ± 0.045 | 0.543 ± 0.031 |
 | XGBoost (progress-report params) | 0.807 ± 0.046 | 0.799 ± 0.036 | 0.604 ± 0.055 | 0.733 ± 0.017 | 0.718 ± 0.008 |
 | **XGBoost (tuned)** | **0.814 ± 0.049** | **0.808 ± 0.043** | **0.607 ± 0.050** | **0.743 ± 0.017** | **0.726 ± 0.005** |
-| CNN (piano roll) | 0.751 ± 0.010 | 0.731 ± 0.007 | 0.574 ± 0.043 | – | – |
-| LSTM | 0.735 ± 0.030 | 0.720 ± 0.028 | 0.537 ± 0.036 | – | – |
+| CNN (piano roll, full 25 epochs) | 0.793 ± 0.045 | 0.784 ± 0.039 | 0.591 ± 0.050 | – | – |
+| CNN (piano roll, patience 5) | 0.751 ± 0.010 | 0.731 ± 0.007 | 0.574 ± 0.043 | – | – |
+| LSTM (tuned: hidden 128, lr 3e-3) | 0.759 ± 0.032 | 0.747 ± 0.027 | 0.561 ± 0.039 | – | – |
+| LSTM (first run: hidden 128, lr 1e-3) | 0.735 ± 0.030 | 0.720 ± 0.028 | 0.537 ± 0.036 | – | – |
 | Transformer | 0.634 ± 0.082 | 0.617 ± 0.086 | 0.456 ± 0.042 | – | – |
 | Transformer (timing only) | 0.540 ± 0.067 | 0.524 ± 0.047 | 0.389 ± 0.032 | – | – |
 
@@ -84,6 +97,29 @@ Over ten work-disjoint split draws (seeds 0-9) tuned XGBoost reaches 0.790 ± 0.
 ![Model comparison, N=5, work-disjoint](docs/figures/final/models_n5.png)
 
 ![Ten work-disjoint split draws](docs/figures/final/draws.png)
+
+### Neural model tuning and loss analysis (notebook 06, notebook 03b)
+
+LSTM, validation performance macro-F1 (seed 0, N=5, work split):
+
+| hidden \ lr | 3e-4 | 1e-3 | 3e-3 |
+|---|---|---|---|
+| 32 | 0.526 | 0.674 | 0.745 |
+| 64 | 0.606 | 0.734 | 0.728 |
+| 128 | 0.624 | 0.746 | **0.760** |
+
+- The learning rate matters more than the hidden size; a smaller hidden state did not help. The tuned LSTM improves the test accuracy from 0.735 to 0.759.
+- With larger capacity or learning rate the validation loss reaches its minimum after 2-4 epochs and then rises while the training loss keeps falling (hidden 128, lr 1e-3: 0.01 vs 2.94), i.e. the network memorises. Validation F1 still creeps up as the model becomes over-confident, so early stopping uses F1, not loss.
+- The CNN's validation F1 fluctuates strongly between epochs, so patience 5 stopped it early; trained for all 25 epochs (best validation epoch kept) it reaches 0.793, 2 points below tuned XGBoost.
+
+![LSTM loss curves](docs/figures/final/lstm_loss_curves.png)
+
+### Feature distributions (notebook 06)
+
+Kruskal-Wallis test across the five pianists on performance means, effect size epsilon²: asynchrony separates the pianists most (mean 0.15; melody lead alone 0.25), then pedal (0.07), content and dynamics (0.05); timing least (0.02). No single feature identifies a pianist. Several features are nearly redundant (vel_mean vs vel_p50, Spearman 0.99), which is why importance is measured per group.
+
+![Feature separation](docs/figures/final/feature_separation.png)
+![Feature distributions per pianist](docs/figures/final/feature_boxplots.png)
 
 ### Leakage: random vs work vs album split (tuned XGBoost, accuracy)
 
@@ -114,7 +150,7 @@ In the work-disjoint test sets 90.5 % of the performances come from an album gro
 
 ### Findings
 
-- Pianists can be identified on unseen compositions well above chance (0.81 for N=5, 0.74 for N=10); XGBoost on handcrafted features beats the CNN, LSTM and Transformer at this data size.
+- Pianists can be identified on unseen compositions well above chance (0.81 for N=5, 0.74 for N=10); XGBoost on handcrafted features beats the CNN, LSTM and Transformer at this data size, also after tuning the networks (best network: CNN, 0.793).
 - Part of the accuracy comes from the recording: on unseen albums accuracy drops to 0.55. In 736 re-released copies of the same recording, pedal and velocity features change with the copy while timing features do not (median between-copy / between-performance variance: pedal 0.096, timing 0.001).
 - A genuine style signal remains: timing and articulation alone reach 0.58 (work) and 0.49 (album) macro-F1.
 - Richter is the hardest pianist (varied, often live recordings); Schiff is the easiest on the work split (F1 0.92) but drops most on unseen albums (0.45).

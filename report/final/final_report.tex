@@ -1,0 +1,655 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[english]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs,tabularx,array,multirow}
+\usepackage{graphicx}
+\graphicspath{{img/}{./}}
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+\setlength{\emergencystretch}{3em}
+\setlist{itemsep=2pt,topsep=3pt}
+\newcommand{\pmv}[2]{#1\,$\pm$\,#2}
+\newcommand{\best}[1]{\textbf{#1}}
+
+\title{\textbf{Who Is Playing? Pianist Identification from Expressive Piano MIDI}\\[6pt]
+\large CS464 Introduction to Machine Learning -- Final Report\\ Group 13}
+\author{%
+\begin{tabular}{rl}
+Ayşe Yağmur Topal & (22302004)\\
+Çağan Aksoy & (22302946)\\
+Duru Gül & (22102015)\\
+Efe Çoban & (22302088)\\
+Mehmet Kaan Bakacak & (22203099)
+\end{tabular}}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+We identify which pianist played a classical piano performance from 20-second segments of its MIDI transcription (ATEPP v1.2).
+Because many pianists recorded the same pieces, a model has to rely on \emph{how} the music is played rather than on \emph{what} is played.
+We compare a majority-class baseline, logistic regression, XGBoost on 43 handcrafted expressive features (default and validation-tuned) and three PyTorch sequence models (a CNN on piano rolls, a bidirectional LSTM and a Transformer on note sequences) under one frozen evaluation protocol.
+On compositions never seen in training, tuned XGBoost identifies the pianist of a performance with \textbf{81.4\,\% accuracy} among 5 pianists (macro-F1 0.808; chance 0.20, majority class 0.34) and 74.3\,\% among 10 (chance 0.10); the best sequence model (CNN) reaches 75.1\,\%.
+We then ask whether the models recognise pianists or their recordings.
+When whole albums and their re-releases are held out, accuracy drops to 55.5\,\%; inside the work-disjoint test set, performances whose album also occurs in training are recognised more often (82.8\,\% vs.\ 68.1\,\%).
+Re-released copies of the same recording show that pedal and velocity features are the ones that change with recording and transcription conditions, and removing them lowers macro-F1 from 0.81 to 0.59.
+A model that sees only timing and articulation still reaches 0.58 on unseen works and 0.49 on unseen albums, so a substantial part of the signal is genuine performance style.
+\end{abstract}
+
+% =====================================================================
+\section{Introduction}
+
+Expert listeners can often recognise a famous pianist from a recording, even in a piece they have never heard that pianist play.
+This is possible because of expressive performance: the systematic deviations a performer adds to the written score, such as rubato, dynamic shaping, melody emphasis, articulation and pedalling~\cite{widmer2004}.
+Earlier work identified performers from such cues with handcrafted features and classical learners~\cite{stamatatos2005,saunders2008}, usually on small and controlled datasets.
+
+\paragraph{Problem and objective.}
+Given a 20-second segment of a classical piano performance in MIDI format, predict which of $N$ pianists played it, and combine the segment predictions to identify the pianist of a whole performance.
+The main setting uses the $N=5$ pianists with the most distinct works; $N=10$ is a harder secondary setting.
+Our questions are:
+\begin{enumerate}[label=\textbf{Q\arabic*.}]
+\item How well can features and sequence models identify pianists on compositions they never saw in training?
+\item How much do leaky splits (random) and shared albums inflate the accuracy?
+\item How much of the accuracy comes from \emph{what} is played (content) or from the \emph{recording} (pedal, velocity) rather than from performance style?
+\end{enumerate}
+
+\paragraph{Why it is hard.}
+(i) The musical content is shared between classes, so a model must separate the performance from the piece.
+(ii) The MIDI is transcribed automatically from commercial audio, so it contains transcription noise and possibly traces of the recording (microphones, room, mastering).
+(iii) Naive splits leak information: the same piece, and even the same recording re-released on several albums, can appear in both training and test data.
+
+\paragraph{Changes since the progress report.}
+The progress report trained XGBoost on 43 features and compared a work-disjoint split with a random split.
+For the final phase we (a) tightened the evaluation protocol (merged duplicate works, frozen and hashed splits, an album-disjoint split, majority-class rates), (b) added baselines, a validation-only hyperparameter search and three neural sequence models trained on exactly the same data, (c) designed analyses that separate performance style from recording conditions, and (d), following the TA's feedback on the progress report, added a statistical analysis of the feature distributions (Section~\ref{sec:featdist}) and a hyperparameter and loss analysis of the neural models (Section~\ref{sec:tuning}).
+
+% =====================================================================
+\section{Dataset}
+
+\subsection{Dataset analysis}
+
+\paragraph{Source and structure.}
+ATEPP v1.2~\cite{atepp} (CC BY 4.0) contains 11\,674 metadata rows and 11\,839 MIDI files transcribed from commercial recordings with a high-resolution piano transcription model~\cite{kong2021}, organised as \texttt{Composer/Work/Movement/NNNNN.mid}.
+The data are not images: each performance is a sequence of notes (onset, offset, pitch 21--108, velocity 0--127) plus sustain (CC64) and soft (CC67) pedal events.
+After quality filtering, 8\,927 performances (about 750 hours) by 49 pianists remain.
+
+\paragraph{Classes and balance.}
+Pianists are ranked by the number of distinct works they recorded (Table~\ref{tab:pianists}); the first five form the main class set and the first ten the secondary set.
+The classes are imbalanced: Ashkenazy alone has 31.8\,\% of the $N=5$ performances, so we report macro-F1 and the majority-class rate next to accuracy and train with balanced class weights.
+
+\begin{table}[H]
+\centering
+\caption{Selected pianists after quality filtering. ``Album years'' are album release dates (reissues carry the reissue date), not recording years.}
+\label{tab:pianists}
+\small
+\begin{tabular}{lrrrrl}
+\toprule
+Pianist & Perf. & Works & Movements & Hours & Album years \\
+\midrule
+Vladimir Ashkenazy & 1180 & 234 & 854 & 79.0 & 1964--2021 \\
+Sviatoslav Richter & 671 & 160 & 504 & 53.8 & 1961--2021 \\
+Claudio Arrau & 706 & 124 & 352 & 67.1 & 1950--2021 \\
+András Schiff & 581 & 122 & 417 & 38.7 & 1981--2022 \\
+Daniel Barenboim & 578 & 100 & 300 & 57.0 & 1959--2021 \\
+\midrule
+Wilhelm Kempff & 461 & 88 & 248 & 41.2 & 1942--2022 \\
+Alfred Brendel & 657 & 85 & 272 & 68.5 & 1972--2020 \\
+Maurizio Pollini & 244 & 71 & 174 & 24.3 & 1973--2022 \\
+Glenn Gould & 298 & 69 & 184 & 19.3 & 1956--2020 \\
+Murray Perahia & 290 & 67 & 254 & 20.5 & 1973--2018 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Duplicates and leakage sources.}
+The data audit found 2\,402 near-duplicate pairs (same pianist and movement, durations within 1\,\%), mostly one recording re-released on several albums.
+In the final phase we found two further issues.
+First, five works were stored under two folder names (Chopin Op.~28, 53, 60, Mozart K.~576, Rachmaninoff Op.~38 No.~3); merging them gives 442 canonical works instead of 447 folders.
+Second, a work-disjoint split does not separate albums: 86--95\,\% of the $N=5$ test performances share an album (re-release family) with a training performance (Section~\ref{sec:album}).
+Linking albums that contain the same recording (verified by aligning the notes, see Section~\ref{sec:protocol}) merges 563 albums into 347 album groups; 817 of 1\,231 candidate re-release links were confirmed.
+
+\paragraph{Recording dates.}
+The metadata year is the \emph{album} date. A reissue carries the reissue date, so the year is a noisy and late-biased proxy for when a performance was recorded; we use it only descriptively.
+
+\subsection{Feature distributions and statistics}\label{sec:featdist}
+The 43 handcrafted features (Section~\ref{sec:prep}, Table~\ref{tab:features}) were analysed on the 100\,325 training-hop segments of the 3\,716 $N=5$ performances (notebook 06; full statistics in Appendix, Table~\ref{tab:featstats}).
+\paragraph{Shape and missing values.} Most features are roughly symmetric, but some are strongly skewed: the sustain pedal is down for a median 96.5\,\% of the time (skew $-2.8$), and the share of very short notes is right-skewed (skew 5.2). Asynchrony and melody features are missing in 0.18\,\% of segments (no chords), soft-pedal durations and values in 21.6\,\% (no soft-pedal press). This is why we use trees, which need no scaling and handle missing values, and median imputation plus standardisation for logistic regression.
+\paragraph{Which features separate the pianists?} For every feature we ran a Kruskal--Wallis test across the five pianists on \emph{performance means} (so that the many segments of one performance are not counted as independent samples) and report the effect size $\varepsilon^2$ (share of rank variance explained by the pianist).
+All features differ significantly between pianists ($p<0.001$), but the effect sizes are small to moderate (Figure~\ref{fig:featsep}): no single feature identifies a pianist, which motivates a multivariate model.
+Asynchrony is the most discriminative group (mean $\varepsilon^2=0.15$; the melody lead \texttt{async\_top\_lead\_ms} alone 0.25), followed by pedal (0.07; sustain use 0.14), content (0.05) and dynamics (0.05; velocity spread 0.12); timing is the least discriminative (0.02).
+The box plots show interpretable profiles: Schiff plays chords almost without melody lead and uses the sustain pedal far less and more variably than the others, while Barenboim has the widest dynamic spread.
+\paragraph{Correlations.} Several features are nearly redundant (Spearman $\rho=0.99$ for mean vs.\ median velocity, $0.96$ for chord rate vs.\ mean inter-onset interval, $0.95$ for mean vs.\ median asynchrony; Appendix, Figure~\ref{fig:corr}). We therefore measure permutation importance per \emph{group} rather than per feature (Section~\ref{sec:results}).
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{feature_separation.png}\\[2pt]
+\includegraphics[width=\textwidth]{feature_boxplots.png}
+\caption{Top: effect size $\varepsilon^2$ of each feature (Kruskal--Wallis across pianists on performance means), coloured by group. Bottom: per-pianist distribution of the most discriminative feature of each group.}
+\label{fig:featsep}
+\end{figure}
+
+\subsection{Dataset preprocessing}\label{sec:prep}
+\begin{enumerate}
+\item \textbf{Quality filtering.} Performances tagged \emph{low quality}, \emph{background noise} or \emph{corrupted} are dropped (11\,674 $\to$ 8\,927).
+\item \textbf{Pianist selection.} Top-$N$ pianists by distinct works (same class sets as in the progress report).
+\item \textbf{Note cache.} All 5\,666 performances of the $N=10$ set are parsed once into a single array file that serves the features, the re-release check and the sequence models.
+\item \textbf{Segmentation.} 20\,s windows; a note belongs to the window of its onset. Training windows start every 10\,s, validation and test windows on the 20\,s grid; windows with fewer than 10 notes are dropped. This gives 159\,784 segments for $N=10$.
+\item \textbf{Handcrafted features (version 2).} The 43 features of Table~\ref{tab:features} in 8 groups. Two details were corrected since the progress report: a pedal that is already down when a window starts adds to the pedal-on time but no longer counts as a press, and rates of performances shorter than one window use their real duration.
+\item \textbf{Splits.} Performance-level splits, 70/15/15 by performance count, seeds 0, 1, 2 (Section~\ref{sec:protocol}). All segments of a performance stay on one side. For $N=5$ the work split has about 2\,600 training, 555 validation and 570 test performances.
+\end{enumerate}
+
+\begin{table}[H]
+\centering
+\caption{Handcrafted features per 20\,s segment.}
+\label{tab:features}
+\small
+\begin{tabularx}{\textwidth}{lrX}
+\toprule
+Group & \# & Description \\
+\midrule
+Dynamics & 8 & Velocity mean, std, 10th/50th/90th percentiles, IQR; velocity--pitch correlation; std of the velocity change between consecutive chords. \\
+Melody emphasis & 3 & Velocity of the highest chord note relative to the chord mean (mean, std); fraction of chords whose top note is the loudest. \\
+Timing & 4 & Notes and chords per second; mean and std of the log inter-onset interval between chords. \\
+Tempo variability & 4 & Std and CV of the chord rate over 2\,s sub-windows; std and mean absolute value of consecutive log-IOI ratios. \\
+Asynchrony & 4 & Onset spread within chords (mean, median, std, ms); melody lead~\cite{goebl2001}. \\
+Articulation & 6 & Mean and std of log duration; median log ratio of duration to the gap to the next chord; staccato and legato fractions; fraction of notes $<30$\,ms. \\
+Pedal & 8 & Sustain and soft: fraction of time down, presses per second, mean log press duration, mean press value. \\
+Content & 6 & Pitch min, max, range, mean, std; mean chord size. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Key insight from the analysis.}
+The same recording often appears on several albums, and a pianist's recordings on one album share a session, an instrument and a sound.
+A split that only separates works therefore still lets the model see the ``sound'' of most test albums during training.
+This observation shaped the evaluation protocol and the analyses of Section~\ref{sec:results}.
+
+% =====================================================================
+\section{Coding Environment}
+\begin{itemize}
+\item \textbf{Platform.} Google Colab with Google Drive as persistent storage; CPU runtime for the feature models and analyses, a Tesla T4 GPU for the sequence models. Long notebooks are resumable after a disconnect.
+\item \textbf{Libraries.} Python 3.13, NumPy 2.4, pandas 2.2, PyArrow, scikit-learn 1.6~\cite{sklearn}, XGBoost 3.4~\cite{xgboost}, PyTorch 2.14~\cite{pytorch}, SHAP 0.54~\cite{shap}, pretty\_midi~\cite{prettymidi}, Matplotlib.
+\item \textbf{Repository.} \url{https://github.com/caganaksoyy/CS464_group13}: a Python package (\texttt{src/pianist\_id}: data loading, protocol, features, models, evaluation, analysis) and thin notebooks: \texttt{00} data audit, \texttt{01} progress-report XGBoost, \texttt{02} protocol v2 and classical models, \texttt{03} sequence models, \texttt{04} ablations, \texttt{05} analyses. All parameters are in YAML files under \texttt{configs/}; design decisions are logged in \texttt{docs/DECISIONS.md}.
+\item \textbf{Reproducibility.} Fixed seeds 0, 1, 2. Every run folder stores its configuration, package versions, git commit, the split-manifest hash, per-performance predictions and metrics. A pytest suite builds a synthetic ATEPP-like archive and runs every notebook end to end in a small mode.
+\end{itemize}
+
+% =====================================================================
+\section{Details of the Trained Models}\label{sec:models}
+
+\subsection{Shared training and evaluation}
+Every model outputs class probabilities $p_k(x_s)$ for a segment $x_s$.
+Training samples are weighted with the balanced class weight $w_c = n/(K n_c)$, so the large Ashkenazy class does not dominate.
+The pianist of a performance with test segments $x_1,\dots,x_S$ is
+\begin{equation}
+\hat y_{\text{perf}} = \arg\max_k \frac{1}{S}\sum_{s=1}^{S} \log p_k(x_s),
+\end{equation}
+the same rule for every model, so performance-level results are directly comparable.
+
+\subsection{Baselines}
+The \textbf{majority class} model predicts the most frequent training pianist; it tells us what accuracy is reachable without learning anything.
+\textbf{Logistic regression} (multinomial, balanced class weights) uses the 43 features after median imputation and standardisation fitted on training data; the inverse regularisation strength $C\in\{10^{-3},\dots,10\}$ is chosen on validation. It is the linear reference: if it were close to XGBoost, non-linear interactions would not matter.
+
+\subsection{XGBoost}
+Gradient-boosted decision trees~\cite{friedman2001,xgboost} with the \texttt{multi:softprob} objective build an additive model of shallow trees, each fitted to the gradient of the multiclass log-loss of the current ensemble.
+They suit our data well: the features are a few dozen heterogeneous, differently scaled statistics; trees need no scaling, capture interactions (for example ``high pedal use \emph{and} wide asynchrony''), and train in minutes on a CPU.
+Early stopping on the weighted validation log-loss fixes the number of trees.
+
+\paragraph{Hyperparameters and their effect.}
+\texttt{max\_depth} controls the order of feature interactions (deeper = more complex, more overfitting);
+\texttt{learning\_rate} scales each tree (smaller = more trees and smoother fit);
+\texttt{min\_child\_weight} and \texttt{reg\_lambda} regularise leaf sizes and leaf values;
+\texttt{subsample} and \texttt{colsample\_bytree} add randomness per tree, which reduces variance.
+A random search of 30 configurations (trial 0 = progress-report values) was scored by the mean validation performance macro-F1 over the three $N=5$ work-disjoint splits; the test set was not used.
+The best trial (Table~\ref{tab:params}) favours deeper but strongly regularised trees with row subsampling.
+The top ten trials lie within 0.008 F1 of each other (0.776--0.783), so XGBoost is not sensitive to these parameters in the explored range.
+
+\begin{table}[H]
+\centering
+\caption{XGBoost parameters: progress report (trial 0) vs.\ best search trial (15). Mean validation performance macro-F1 over seeds 0--2, $N=5$, work split.}
+\label{tab:params}
+\small
+\begin{tabular}{lcccccc|c}
+\toprule
+& depth & lr & min child w. & subsample & colsample & $\lambda$ & val F1 \\
+\midrule
+Trial 0 (progress report) & 6 & 0.050 & 1.0 & 0.80 & 0.80 & 1.0 & 0.781 \\
+Trial 15 (tuned) & 8 & 0.039 & 14.0 & 0.59 & 0.82 & 27.2 & 0.783 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Sequence models (PyTorch)}
+The neural models learn directly from the notes instead of from our features; they test whether learned representations capture style that the handcrafted statistics miss.
+All three see the same 20\,s segments (at most 512 notes).
+A note $i$ is described by its onset within the window, log duration, log inter-onset interval, velocity$/127$, the sustain and soft pedal state at its onset, and its pitch.
+\begin{itemize}
+\item \textbf{CNN on piano rolls.} A $4\times 88\times 1000$ image (50 frames/s) is drawn on the GPU: note onsets, sounding notes (both carrying velocity), sustain and soft pedal. Four $3\times3$ convolution blocks (32, 64, 128, 128 channels, batch norm, ReLU, $2\times2$ max pooling), global average pooling, dropout 0.3 and a linear layer (about 0.24\,M parameters). Convolutions capture local time--pitch patterns such as chord spreads and articulation.
+\item \textbf{LSTM.} Note embedding $e_i = W x_i + E[\text{pitch}_i]$, a two-layer bidirectional LSTM~\cite{lstm} (hidden size 32, 64 or 128; Section~\ref{sec:tuning}), masked mean pooling over notes. Recurrence models how timing and loudness evolve from note to note.
+\item \textbf{Transformer.} The same embedding plus a learned position embedding, four pre-norm encoder layers~\cite{transformer} ($d=128$, 4 heads, feed-forward 256), masked mean pooling. Self-attention, $\operatorname{softmax}(QK^\top/\sqrt{d_k})V$, lets every note attend to every other note in the window.
+\item \textbf{Transformer (timing only).} An input ablation: velocity replaced by a constant and pedal states by zero, so the model sees only pitch and timing.
+\end{itemize}
+Training: weighted cross-entropy, AdamW~\cite{adamw} (weight decay 0.01) with 500 warm-up steps and cosine decay, batch size 64, mixed precision, gradient clipping at 1.0, at most 25 epochs, early stopping on validation performance macro-F1 (patience 5).
+The learning rate was chosen from a two-value grid on the seed-0 validation set (Transformer $10^{-3}$, CNN $3\cdot10^{-3}$, timing-only Transformer $3\cdot10^{-4}$, LSTM $10^{-3}$).
+After the progress-report feedback we tuned the two strongest networks further (notebook 06): the LSTM over hidden size $\{32,64,128\}\times$ learning rate $\{3\cdot10^{-4},10^{-3},3\cdot10^{-3}\}$, selected on seed-0 validation (best: hidden 128, $3\cdot10^{-3}$), and the CNN trained for the full 25 epochs (patience 25) with the best validation epoch kept, instead of stopping after 5 epochs without improvement.
+
+% =====================================================================
+\section{Experimental Setup}\label{sec:protocol}
+
+\paragraph{Evaluation protocol (frozen).}
+\begin{itemize}
+\item \textbf{Work-disjoint (main task).} Whole canonical works are assigned to one side, so test pieces are never seen in training.
+\item \textbf{Album-disjoint.} Albums are linked into one group when they contain the same recording (same pianist and work, durations within 1\,\%, and note-level alignment F1 $\ge 0.5$ after the best time shift). Whole album groups are held out per pianist. Works may repeat across this split: a split that is both work- and album-disjoint is infeasible, because linking performances by work and album leaves one connected component with 97\,\% of the data.
+\item \textbf{Random (leakage reference).} Performances shuffled per pianist; pieces and re-releases can appear on both sides.
+\end{itemize}
+The 18 split files ($N\in\{5,10\}$ $\times$ 3 kinds $\times$ 3 seeds) are written once with SHA-256 hashes; every model reads them through a hash check.
+Hyperparameters, early stopping and model selection use validation data only; each final model is evaluated once on the test set.
+
+\paragraph{Experiments and their goals.}
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{l>{\hsize=1.5\hsize}X>{\hsize=0.5\hsize}X}
+\toprule
+Experiment & Configuration & Goal \\
+\midrule
+Feature models & majority, LogReg, XGBoost default/tuned; $N\in\{5,10\}$ $\times$ \{work, album, random\} $\times$ 3 seeds & Q1, Q2 \\
+Sequence models & CNN, LSTM, Transformer, Transformer timing-only; $N=5$, work split, 3 seeds (GPU budget) & Q1, Q3 \\
+Feature ablations & tuned XGBoost on 8 feature subsets; $N=5$, work and album split & Q3 \\
+Split-draw variance & tuned XGBoost, 10 work-disjoint draws (seeds 0--9), $N\in\{5,10\}$ & reliability of Q1 \\
+Album effect & accuracy on test performances whose album group is / is not in training & Q2 \\
+Re-release analysis & 736 pairs of one recording on two albums; feature variance between copies & Q3 \\
+Importance & grouped permutation importance (10 repeats) and SHAP on the test set & Q3 \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Metrics.}
+Performance accuracy (main), performance macro-F1, segment accuracy, the majority-class rate and chance $1/N$; mean $\pm$ standard deviation over seeds 0--2.
+
+% =====================================================================
+\section{Results \& Discussion}\label{sec:results}
+
+\subsection{Main results (Q1)}
+
+\begin{table}[H]
+\centering
+\caption{Test results, $N=5$ (mean $\pm$ std over seeds 0--2). Chance = 0.20.}
+\label{tab:main}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llcccc}
+\toprule
+Split & Model & Perf. acc. & Perf. macro-F1 & Segment acc. & Majority \\
+\midrule
+work & majority class & \pmv{0.338}{0.056} & \pmv{0.101}{0.013} & \pmv{0.294}{0.029} & 0.338 \\
+work & logistic regression & \pmv{0.665}{0.032} & \pmv{0.649}{0.022} & \pmv{0.513}{0.043} & 0.338 \\
+work & XGBoost (default) & \pmv{0.807}{0.046} & \pmv{0.799}{0.036} & \pmv{0.604}{0.055} & 0.338 \\
+work & XGBoost (tuned) & \best{\pmv{0.814}{0.049}} & \best{\pmv{0.808}{0.043}} & \best{\pmv{0.607}{0.050}} & 0.338 \\
+work & CNN (patience 5) & \pmv{0.751}{0.010} & \pmv{0.731}{0.007} & \pmv{0.574}{0.043} & 0.338 \\
+work & CNN (25 epochs) & \pmv{0.793}{0.045} & \pmv{0.784}{0.039} & \pmv{0.591}{0.050} & 0.338 \\
+work & LSTM (first run) & \pmv{0.735}{0.030} & \pmv{0.720}{0.028} & \pmv{0.537}{0.036} & 0.338 \\
+work & LSTM (tuned) & \pmv{0.759}{0.032} & \pmv{0.747}{0.027} & \pmv{0.561}{0.039} & 0.338 \\
+work & Transformer & \pmv{0.634}{0.082} & \pmv{0.617}{0.086} & \pmv{0.456}{0.042} & 0.338 \\
+work & Transformer (timing only) & \pmv{0.540}{0.067} & \pmv{0.524}{0.047} & \pmv{0.389}{0.032} & 0.338 \\
+\midrule
+random & XGBoost (tuned) & \pmv{0.851}{0.005} & \pmv{0.848}{0.002} & \pmv{0.675}{0.005} & 0.317 \\
+album & logistic regression & \pmv{0.561}{0.019} & \pmv{0.556}{0.020} & \pmv{0.443}{0.011} & 0.315 \\
+album & XGBoost (tuned) & \pmv{0.555}{0.033} & \pmv{0.546}{0.044} & \pmv{0.442}{0.020} & 0.315 \\
+\midrule
+\multicolumn{2}{l}{Progress report (protocol v1), XGBoost, work} & \pmv{0.755}{0.032} & \pmv{0.761}{0.018} & \pmv{0.568}{0.017} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.78\textwidth]{models_n5.png}
+\caption{Performance accuracy of all models on unseen works ($N=5$).}
+\label{fig:models}
+\end{figure}
+
+Tuned XGBoost identifies the pianist of a performance of an unseen composition in 81.4\,\% of cases, four times chance and 48 points above always guessing Ashkenazy (Table~\ref{tab:main}, Figure~\ref{fig:models}).
+Macro-F1 (0.808) is close to accuracy, so the model does not achieve its accuracy by favouring the large class.
+Segment accuracy is only 0.61: a single 20\,s excerpt is often ambiguous, and averaging the log-probabilities of a performance's segments adds about 20 points.
+For $N=10$ (Appendix, Table~\ref{tab:n10}) tuned XGBoost reaches \pmv{0.743}{0.017} accuracy and 0.726 macro-F1 (chance 0.10, majority 0.175), up from 0.649 in the progress report.
+
+\paragraph{Features vs.\ sequence models.}
+No neural model beats XGBoost on the handcrafted features, even after tuning. The CNN on piano rolls is the strongest: with patience 5 it stopped too early (0.751), because its validation F1 fluctuates strongly between epochs; trained for the full 25 epochs it reaches 0.793 (std 0.045), only 2 points below tuned XGBoost and within one standard deviation. The tuned LSTM follows (0.759, +2.4 points over the first run), and the Transformer is both weaker and highly seed-dependent (0.54--0.70).
+With about 2\,600 training performances the networks memorise rather than generalise (Section~\ref{sec:tuning}).
+The handcrafted features encode musical knowledge (asynchrony, melody lead, articulation ratios) that the networks would have to discover from far more data.
+Logistic regression (0.665) is clearly below XGBoost, so non-linear interactions between features matter.
+
+\paragraph{Hyperparameter tuning} improved XGBoost only slightly (0.807 $\to$ 0.814 accuracy, within one standard deviation), in line with the flat search landscape.
+
+\paragraph{Protocol v1 vs.\ v2 and draw variance.}
+The improvement over the progress report (0.755 $\to$ 0.814) is mostly due to the new split draws, not to the models: with the same (progress-report) parameters, feature versions 1 and 2 differ by at most about 1.3 points on the same split, while the same features on the v1 and v2 splits differ by up to 11 points.
+A few very large works (e.g.\ the Diabelli and Goldberg Variations) decide much of a test set.
+Over ten work-disjoint draws (Appendix, Figure~\ref{fig:draws}), tuned XGBoost reaches \pmv{0.790}{0.038} accuracy for $N=5$ (range 0.740--0.849) and \pmv{0.720}{0.043} for $N=10$ (range 0.629--0.777).
+The three main seeds are therefore on the optimistic side for $N=5$; we consider $\approx$0.79 the most honest estimate, and model differences of a few points are only meaningful when models are compared on the same draws.
+
+\subsection{Neural model tuning and loss analysis}\label{sec:tuning}
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.36\textwidth}\includegraphics[width=\textwidth]{lstm_grid.png}\caption{LSTM grid, validation F1.}\label{fig:lstmgrid}\end{subfigure}
+\begin{subfigure}{0.62\textwidth}\includegraphics[width=\textwidth]{lstm_loss_curves.png}\caption{Train (blue) and validation (orange) loss, validation F1 (dotted).}\label{fig:lstmloss}\end{subfigure}
+\caption{LSTM hyperparameter grid (seed 0, $N=5$, work split). Dashed lines mark the best validation epoch.}
+\label{fig:lstm}
+\end{figure}
+
+\paragraph{Learning rate matters more than hidden size.} Across the grid (Figure~\ref{fig:lstmgrid}), the learning rate explains most of the variation: $3\cdot10^{-4}$ learns too slowly within 25 epochs (validation F1 0.53--0.62), while $10^{-3}$ and $3\cdot10^{-3}$ reach 0.67--0.76. A smaller hidden state did \emph{not} help: hidden 32 reaches 0.745 at best, hidden 128 0.760. The tuned setting improves the test accuracy from 0.735 to \pmv{0.759}{0.032}.
+\paragraph{Loss analysis.} The loss curves (Figure~\ref{fig:lstmloss}) show where memorisation starts. With $3\cdot10^{-4}$ train and validation loss decrease together and the gap at the best epoch is small (0.15--0.28). With larger capacity or learning rate the validation loss reaches its minimum after only 2--4 epochs and then rises while the training loss keeps falling: for hidden 128 at $10^{-3}$ the training loss ends at 0.01 and the validation loss at 2.94. Interestingly, validation F1 still creeps up while the validation loss explodes: the model becomes over-confident on its mistakes, which hurts the log-loss more than the ranking of classes. This justifies early stopping on validation F1 rather than on validation loss. The CNN shows a related effect: its validation F1 can drop by more than 0.3 from one epoch to the next, so a patience of 5 epochs stopped it before its best epoch (epochs 23--25 when trained to the end), and training the full 25 epochs gained 4 points.
+\paragraph{Interpretation.} Both networks benefit from tuning, but neither overtakes XGBoost. The bottleneck is the data size (a few thousand performances), not the optimisation: the networks fit the training set almost perfectly within a few epochs, while the handcrafted features hand the tree model the relevant musical statistics directly.
+
+\subsection{Leakage and the album effect (Q2)}\label{sec:album}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\textwidth}\includegraphics[width=\textwidth]{splits.png}\caption{Tuned XGBoost on the three splits.}\label{fig:splits}\end{subfigure}
+\begin{subfigure}{0.49\textwidth}\includegraphics[width=\textwidth]{album_effect.png}\caption{Work split: album seen vs.\ unseen in training.}\label{fig:albumeffect}\end{subfigure}
+\caption{The album effect ($N=5$ unless noted).}
+\end{figure}
+
+The random split is only mildly optimistic: tuned XGBoost gains 3.7 points over the work split for $N=5$ and 5.6 points for $N=10$.
+Seeing the same composition in training therefore helps little.
+Holding out whole albums has a much larger effect: accuracy falls from 0.814 to \textbf{0.555} for $N=5$ and from 0.743 to 0.548 for $N=10$ (Figure~\ref{fig:splits}).
+On the album split, XGBoost is no better than logistic regression (0.555 vs.\ 0.561): the extra capacity of the trees is spent on cues that do not transfer to new recordings.
+
+The same effect is visible inside the work-disjoint test sets, where 90.5\,\% of the test performances share an album group with a training performance.
+Pooled over seeds, tuned XGBoost is correct on 82.8\,\% (95\,\% Wilson CI 80.9--84.6) of these but on only 68.1\,\% (60.6--74.8) of the 163 performances from albums unseen in training; the bootstrap 95\,\% interval of the difference is [7.3, 22.1] points.
+The CNN (+17.2 points) and the Transformer (+15.2 points) show the same gap (Figure~\ref{fig:albumeffect}), so it is a property of the data, not of one model.
+
+An album bundles several things: recording conditions (room, piano, microphones, mastering), the transcription of that audio, and also the pianist's interpretation in one period and session.
+The album split removes all of them at once, so the 26-point drop is an \emph{upper bound} on what the models take from recording conditions; part of it is genuine but session-specific style.
+
+\subsection{What is the signal: content, recording or style? (Q3)}
+
+\paragraph{Feature-group ablations.}
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{ablations.png}
+\caption{Tuned XGBoost retrained on subsets of the feature groups ($N=5$, mean macro-F1 over seeds).}
+\label{fig:ablations}
+\end{figure}
+Figure~\ref{fig:ablations} and Table~\ref{tab:ablation} (Appendix) give the result.
+\textbf{Content} is not the shortcut: removing the six pitch-range and chord-size features costs only 1.8 F1 points, and content alone reaches only 0.31 (chance 0.20).
+\textbf{Pedal and velocity} carry much of the work-split accuracy: without pedal F1 drops by 7.4 points, without velocity (dynamics and melody emphasis) by 9.3, and without both by 21.4 points to 0.594.
+On the album split the same removal costs only 7.9 points (0.546 $\to$ 0.466): a large part of what pedal and velocity contribute on the work split does not transfer to new albums.
+\textbf{Timing and articulation alone} (18 features) reach 0.577 on unseen works and 0.489 on unseen albums, far above chance and close to the full model on the album split.
+The timing-only Transformer (0.524 F1) confirms this from the sequence side: without velocity and pedal, XGBoost keeps 71\,\% and the Transformer 85\,\% of its F1, while the Transformer is weaker than XGBoost in both settings.
+
+\paragraph{Re-released recordings as a natural experiment.}
+736 pairs of performances are the same recording released on two albums and transcribed separately (note-alignment F1 $\ge 0.9$).
+For each feature we divide the variance between the two copies by the variance between all performances (Figure~\ref{fig:rec}).
+Timing (median ratio 0.001), content, articulation and tempo variability ($\le$0.005) are essentially identical across copies, whereas pedal (median 0.096, up to 0.31 for soft-pedal features) and dynamics (up to 0.11 for velocity spread) change with the copy.
+The ratios are far below 1, so even pedal features mostly describe the performance; but pedal and velocity are 20--100 times more recording-sensitive than timing, consistent with the ablations.
+Because re-releases often come from the same master, these ratios are a lower bound on how much a genuinely different recording would change the features.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.68\textwidth]{recording_sensitivity.png}
+\caption{Between-copy / between-performance variance per feature (grey) and group median (red) over 736 re-release pairs.}
+\label{fig:rec}
+\end{figure}
+
+\paragraph{What the model relies on.}
+Shuffling a whole feature group in the test set (grouped permutation importance) costs most for dynamics (0.160 F1), asynchrony (0.160) and pedal (0.146), followed by articulation (0.083), melody emphasis (0.061) and content (0.050); timing (0.024) and tempo variability (0.015) matter least individually (Appendix, Figure~\ref{fig:perm}).
+The training-gain ranking of the progress report (pedal 21\,\%, dynamics 18\,\%, content 14\,\%) agrees on the top groups but overstates content.
+Timing groups are low individually but strong as a set (timing-only F1 0.577), because the timing, tempo and articulation features are correlated and substitute for each other when one group is shuffled.
+SHAP values (Appendix, Figure~\ref{fig:shap}) show that pedal is the largest group for Arrau, Barenboim, Richter and Ashkenazy (22--24\,\%), whereas Schiff is identified mainly by asynchrony (20\,\%) and articulation (17\,\%).
+
+\paragraph{Richter and Schiff.}
+The progress report hypothesised that Richter is hard because his recordings are heterogeneous and Schiff is easy because his are homogeneous.
+The data support this: Richter has 87 albums in 68 re-release families and 13.8\,\% live albums, and the largest spread of timing features; Schiff has 34 albums in 23 families and no live albums.
+Richter has the lowest F1 in every setting (0.708 work split, 0.427 timing-only).
+Schiff is the easiest pianist on the work split (F1 0.918) but drops to 0.452 on the album split, the largest fall of all pianists, and the few work-split test performances from Schiff albums unseen in training are mostly missed (2 of 7).
+Schiff is thus recognised largely through the consistent sound of his albums; but he is also the most recognisable pianist from timing alone on both splits (0.756 and 0.566), so his articulation and asynchrony are genuinely distinctive.
+
+\paragraph{Album-date decades.}
+Accuracy by album decade (Appendix, Figure~\ref{fig:decade}) ranges from 0.77 (1990s) to 0.91 (1980s, 2020s) without a trend; the decades are confounded with pianists and the year is a release date, so we draw no conclusion from it.
+
+\subsection{Limitations}
+\begin{itemize}
+\item The inputs are automatic transcriptions; velocity and pedal depend on the transcription model and the audio. The re-release analysis quantifies this only for re-released recordings.
+\item A split that is both work- and album-disjoint is impossible on this dataset, so the two effects cannot be fully separated.
+\item Three seeds understate the draw variance (Section~\ref{sec:results}); absolute numbers depend on which works are drawn.
+\item Sequence models were trained only for $N=5$ on the work split because of the free GPU budget; only the LSTM (9 settings) and the CNN (training length) were tuned beyond a two-value learning-rate grid, the Transformer was not.
+\end{itemize}
+
+% =====================================================================
+\section{Conclusions}
+
+\textbf{Answer to the question.} Yes, the pianist can be identified from 20\,s MIDI segments of a composition the model has never seen: 81\,\% accuracy among 5 pianists (about 79\,\% averaged over ten split draws) and 74\,\% among 10, versus 20\,\% and 10\,\% chance.
+The honest figure for a \emph{new recording} is lower, about 55\,\%, because 90\,\% of the work-disjoint test performances come from albums the model has already heard, and pedal and velocity features partly encode the recording.
+Still, a model restricted to timing and articulation reaches 0.49--0.58 macro-F1, so a substantial and genuine stylistic signal exists.
+
+\textbf{What we learned about the methods.}
+(1) On a dataset of a few thousand performances, gradient-boosted trees on musically informed features beat CNN, LSTM and Transformer models trained on raw notes, also after tuning the networks; the gap to the best network (CNN, 0.793) is small, the Transformer was the weakest and least stable. The networks overfit within a few epochs, and the learning rate mattered more than the LSTM's hidden size.
+(2) The split decides the result more than the model: the choice between work and album split changes accuracy by 26 points, while tuning changed it by less than one point and the work-split draw by up to 11 points.
+(3) Importance measures need care: gain importance overstates correlated or continuous features, and permutation importance understates groups of correlated features.
+
+\textbf{Future directions.}
+Training on audio-independent cues (score-aligned timing deviations) or with recording-invariance objectives (e.g.\ adversarial removal of album identity);
+contrastive pre-training of sequence models on all 49 pianists to address the small-data problem;
+and evaluating on re-recorded performances with known recording dates to separate style evolution from recording technology.
+
+% =====================================================================
+\section{Workload Distribution}
+
+The work of the final phase was divided equally among the five members (about $20\%$ each). All members took part in planning, reviewing results and writing this report.
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Member & Contributions (final phase)\\
+\midrule
+Çağan Aksoy & Repository and package structure, protocol v2 implementation (frozen, hashed splits; resumable runs), Colab/Drive pipeline, automated tests. Report: Coding Environment.\\
+Ayşe Yağmur Topal & Data audit follow-up (duplicate work folders, re-release families, album metadata), running the final Colab experiments (notebooks 02--05), interpretation of the results, final presentation. Report: Introduction, Dataset Analysis, Conclusions.\\
+Efe Çoban & Note cache, version-2 features and segmentation; sequence-model data pipeline (note sequences and piano rolls). Report: Dataset Preprocessing.\\
+Duru Gül & Album-disjoint split and re-release linking by note alignment, feature-group ablations and split-draw variance. Report: Experimental Setup.\\
+Mehmet Kaan Bakacak & Baselines, XGBoost random search, PyTorch sequence models (CNN, LSTM, Transformer), permutation importance and SHAP analyses. Report: Details of the Trained Models, Results.\\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% =====================================================================
+\appendix
+\section{Appendix}
+
+\begin{table}[H]
+\centering
+\caption{Test results, $N=10$ (mean $\pm$ std over seeds 0--2). Chance = 0.10.}
+\label{tab:n10}
+\small
+\begin{tabular}{llccc}
+\toprule
+Split & Model & Perf. acc. & Perf. macro-F1 & Majority \\
+\midrule
+work & majority class & \pmv{0.175}{0.009} & \pmv{0.030}{0.001} & 0.175 \\
+work & logistic regression & \pmv{0.561}{0.045} & \pmv{0.543}{0.031} & 0.175 \\
+work & XGBoost (default) & \pmv{0.733}{0.017} & \pmv{0.718}{0.008} & 0.175 \\
+work & XGBoost (tuned) & \best{\pmv{0.743}{0.017}} & \best{\pmv{0.726}{0.005}} & 0.175 \\
+random & XGBoost (tuned) & \pmv{0.799}{0.012} & \pmv{0.777}{0.020} & 0.208 \\
+album & logistic regression & \pmv{0.454}{0.010} & \pmv{0.436}{0.009} & 0.221 \\
+album & XGBoost (tuned) & \pmv{0.548}{0.013} & \pmv{0.527}{0.005} & 0.221 \\
+\midrule
+\multicolumn{2}{l}{Progress report (v1), XGBoost, work} & \pmv{0.649}{0.022} & \pmv{0.638}{0.025} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Feature-group ablations, tuned XGBoost, $N=5$: performance macro-F1 (mean $\pm$ std) and drop relative to all features.}
+\label{tab:ablation}
+\small
+\begin{tabular}{lrcccc}
+\toprule
+Feature set & \# & F1 work & drop & F1 album & drop \\
+\midrule
+all features & 43 & \pmv{0.808}{0.043} & -- & \pmv{0.546}{0.044} & -- \\
+no content & 37 & \pmv{0.790}{0.046} & 0.018 & \pmv{0.551}{0.035} & $-0.006$ \\
+content only & 6 & \pmv{0.313}{0.030} & 0.495 & \pmv{0.287}{0.037} & 0.259 \\
+no pedal & 35 & \pmv{0.733}{0.023} & 0.074 & \pmv{0.491}{0.043} & 0.054 \\
+no dynamics & 35 & \pmv{0.757}{0.035} & 0.050 & \pmv{0.541}{0.034} & 0.005 \\
+no velocity & 32 & \pmv{0.714}{0.028} & 0.093 & \pmv{0.505}{0.027} & 0.041 \\
+no pedal, no velocity & 24 & \pmv{0.594}{0.045} & 0.214 & \pmv{0.466}{0.030} & 0.079 \\
+timing only & 18 & \pmv{0.577}{0.038} & 0.231 & \pmv{0.489}{0.025} & 0.057 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[H]
+\centering
+\caption{Per-pianist F1 of the sequence models (work split, $N=5$, mean over seeds) and of tuned XGBoost (all features / timing only).}
+\small
+\begin{tabular}{lcccc|cc}
+\toprule
+Pianist & CNN & LSTM & Transf. & Transf.\ timing & XGB & XGB timing \\
+\midrule
+András Schiff & 0.854 & 0.876 & 0.825 & 0.776 & 0.918 & 0.756 \\
+Claudio Arrau & 0.749 & 0.713 & 0.522 & 0.506 & 0.801 & 0.594 \\
+Daniel Barenboim & 0.678 & 0.659 & 0.561 & 0.420 & 0.791 & 0.484 \\
+Sviatoslav Richter & 0.571 & 0.564 & 0.484 & 0.351 & 0.708 & 0.427 \\
+Vladimir Ashkenazy & 0.800 & 0.788 & 0.693 & 0.568 & 0.821 & 0.625 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{per_pianist_ablation.png}
+\caption{Per-pianist F1 for each feature set, work and album split ($N=5$).}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{training_curves.png}
+\caption{Training loss and validation performance macro-F1 of the sequence models (seed 0).}
+\label{fig:curves}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.85\textwidth]{draws.png}
+\caption{Tuned XGBoost on ten work-disjoint split draws (orange: main seeds 0--2; grey: majority rate).}
+\label{fig:draws}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\begin{subfigure}{0.49\textwidth}\includegraphics[width=\textwidth]{permutation_importance.png}\caption{Grouped permutation importance (test set).}\label{fig:perm}\end{subfigure}
+\begin{subfigure}{0.49\textwidth}\includegraphics[width=\textwidth]{gain_importance.png}\caption{Gain importance per group and split.}\end{subfigure}
+\caption{Feature-group importance of tuned XGBoost ($N=5$).}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.75\textwidth]{shap_groups.png}
+\caption{Share of mean $|$SHAP$|$ per feature group and pianist (2000 test segments, seed 0).}
+\label{fig:shap}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{decade.png}
+\caption{Accuracy by album-date decade (work split, pooled seeds; Wilson 95\,\% intervals). Descriptive only.}
+\label{fig:decade}
+\end{figure}
+
+% =====================================================================
+\begin{table}[H]
+\centering
+\caption{Segment-level statistics of the 43 features ($N=5$, 100\,325 segments). Missing = share of segments where the feature is undefined.}
+\label{tab:featstats}
+\scriptsize
+\begin{tabular}{llrrrrr}
+\toprule
+Feature & Group & Mean & Std & Median & Skew & Missing \% \\
+\midrule
+\texttt{vel\_mean} & dynamics & 60.78 & 12.75 & 61.91 & -0.24 & 0.0 \\
+\texttt{vel\_std} & dynamics & 12.29 & 3.43 & 11.85 & 0.87 & 0.0 \\
+\texttt{vel\_p10} & dynamics & 45.19 & 13.01 & 44.00 & 0.27 & 0.0 \\
+\texttt{vel\_p50} & dynamics & 60.49 & 13.98 & 62.00 & -0.23 & 0.0 \\
+\texttt{vel\_p90} & dynamics & 76.93 & 12.83 & 79.00 & -0.64 & 0.0 \\
+\texttt{vel\_iqr} & dynamics & 17.55 & 6.65 & 16.25 & 1.46 & 0.0 \\
+\texttt{vel\_pitch\_corr} & dynamics & 0.42 & 0.25 & 0.45 & -0.59 & 0.0 \\
+\texttt{vel\_chord\_diff\_std} & dynamics & 10.81 & 3.13 & 10.34 & 1.07 & 0.0 \\
+\texttt{mel\_emph\_mean} & melody & 6.05 & 3.21 & 5.83 & 0.33 & 0.2 \\
+\texttt{mel\_emph\_std} & melody & 5.54 & 1.46 & 5.43 & 0.36 & 0.2 \\
+\texttt{mel\_top\_loudest\_frac} & melody & 0.78 & 0.16 & 0.80 & -0.79 & 0.2 \\
+\texttt{note\_rate} & timing & 8.71 & 4.63 & 8.05 & 0.81 & 0.0 \\
+\texttt{chord\_rate} & timing & 4.61 & 2.42 & 4.30 & 0.50 & 0.0 \\
+\texttt{ioi\_log\_mean} & timing & -1.56 & 0.54 & -1.65 & 0.83 & 0.0 \\
+\texttt{ioi\_log\_std} & timing & 0.55 & 0.25 & 0.51 & 0.78 & 0.0 \\
+\texttt{tempo\_rate\_std} & tempo & 1.28 & 0.86 & 1.04 & 1.30 & 0.0 \\
+\texttt{tempo\_rate\_cv} & tempo & 0.34 & 0.23 & 0.28 & 1.61 & 0.0 \\
+\texttt{ioi\_logratio\_std} & tempo & 0.66 & 0.37 & 0.57 & 1.48 & 0.0 \\
+\texttt{ioi\_logratio\_absmean} & tempo & 0.45 & 0.29 & 0.37 & 2.06 & 0.0 \\
+\texttt{async\_mean\_ms} & asynchrony & 17.11 & 6.20 & 16.50 & 0.51 & 0.2 \\
+\texttt{async\_median\_ms} & asynchrony & 14.28 & 8.64 & 11.72 & 0.94 & 0.2 \\
+\texttt{async\_std\_ms} & asynchrony & 13.18 & 2.74 & 13.55 & -0.88 & 0.2 \\
+\texttt{async\_top\_lead\_ms} & asynchrony & 5.06 & 4.96 & 4.15 & 0.64 & 0.2 \\
+\texttt{dur\_log\_mean} & articulation & -1.49 & 0.77 & -1.57 & 0.32 & 0.0 \\
+\texttt{dur\_log\_std} & articulation & 0.86 & 0.22 & 0.83 & 0.80 & 0.0 \\
+\texttt{art\_ratio\_log\_median} & articulation & -0.04 & 0.44 & 0.02 & -0.63 & 0.0 \\
+\texttt{art\_staccato\_frac} & articulation & 0.19 & 0.18 & 0.13 & 1.34 & 0.0 \\
+\texttt{art\_overlap\_frac} & articulation & 0.51 & 0.22 & 0.51 & -0.01 & 0.0 \\
+\texttt{short\_note\_frac} & articulation & 0.02 & 0.03 & 0.01 & 5.16 & 0.0 \\
+\texttt{sustain\_on\_frac} & pedal & 0.89 & 0.19 & 0.96 & -2.75 & 0.0 \\
+\texttt{sustain\_press\_rate} & pedal & 2.25 & 1.13 & 2.15 & 0.47 & 0.0 \\
+\texttt{sustain\_press\_dur\_log\_mean} & pedal & -1.26 & 0.42 & -1.31 & 0.70 & 0.5 \\
+\texttt{sustain\_value\_mean} & pedal & 69.37 & 9.58 & 69.96 & -0.32 & 0.5 \\
+\texttt{soft\_on\_frac} & pedal & 0.40 & 0.32 & 0.36 & 0.29 & 0.0 \\
+\texttt{soft\_press\_rate} & pedal & 0.90 & 1.18 & 0.45 & 2.05 & 0.0 \\
+\texttt{soft\_press\_dur\_log\_mean} & pedal & -1.40 & 0.92 & -1.59 & 1.03 & 21.6 \\
+\texttt{soft\_value\_mean} & pedal & 65.27 & 17.68 & 65.14 & 0.04 & 21.6 \\
+\texttt{pitch\_min} & content & 36.04 & 7.00 & 35.00 & 0.68 & 0.0 \\
+\texttt{pitch\_max} & content & 84.82 & 7.71 & 84.00 & -0.12 & 0.0 \\
+\texttt{pitch\_range} & content & 48.78 & 10.66 & 48.00 & 0.17 & 0.0 \\
+\texttt{pitch\_mean} & content & 62.78 & 5.45 & 63.01 & -0.22 & 0.0 \\
+\texttt{pitch\_std} & content & 11.27 & 2.61 & 10.98 & 0.58 & 0.0 \\
+\texttt{chord\_size\_mean} & content & 2.02 & 0.74 & 1.80 & 1.74 & 0.0 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.7\textwidth]{feature_correlation.png}
+\caption{Spearman correlation between the 43 features (segment level, ordered by group).}
+\label{fig:corr}
+\end{figure}
+
+\begin{thebibliography}{99}
+\bibitem{atepp} H.~Zhang, J.~Tang, S.~R.~M.~Rafee, S.~Dixon, and G.~Fazekas. ATEPP: A dataset of automatically transcribed expressive piano performance. In \emph{Proc.\ ISMIR}, 2022.
+\bibitem{kong2021} Q.~Kong, B.~Li, X.~Song, Y.~Wan, and Y.~Wang. High-resolution piano transcription with pedals by regressing onset and offset times. \emph{IEEE/ACM TASLP}, 29:3707--3717, 2021.
+\bibitem{xgboost} T.~Chen and C.~Guestrin. XGBoost: A scalable tree boosting system. In \emph{Proc.\ KDD}, 2016.
+\bibitem{friedman2001} J.~H.~Friedman. Greedy function approximation: A gradient boosting machine. \emph{Annals of Statistics}, 29(5):1189--1232, 2001.
+\bibitem{widmer2004} G.~Widmer and W.~Goebl. Computational models of expressive music performance: The state of the art. \emph{Journal of New Music Research}, 33(3):203--216, 2004.
+\bibitem{stamatatos2005} E.~Stamatatos and G.~Widmer. Automatic identification of music performers with learning ensembles. \emph{Artificial Intelligence}, 165(1):37--56, 2005.
+\bibitem{saunders2008} C.~Saunders, D.~R.~Hardoon, J.~Shawe-Taylor, and G.~Widmer. Using string kernels to identify famous performers from their playing style. \emph{Intelligent Data Analysis}, 12(4):425--440, 2008.
+\bibitem{goebl2001} W.~Goebl. Melody lead in piano performance: Expressive device or artifact? \emph{JASA}, 110(1):563--572, 2001.
+\bibitem{prettymidi} C.~Raffel and D.~P.~W.~Ellis. Intuitive analysis, creation and manipulation of MIDI data with pretty\_midi. \emph{ISMIR Late-Breaking Demo}, 2014.
+\bibitem{sklearn} F.~Pedregosa et al. Scikit-learn: Machine learning in Python. \emph{JMLR}, 12:2825--2830, 2011.
+\bibitem{pytorch} A.~Paszke et al. PyTorch: An imperative style, high-performance deep learning library. In \emph{NeurIPS}, 2019.
+\bibitem{transformer} A.~Vaswani et al. Attention is all you need. In \emph{NeurIPS}, 2017.
+\bibitem{lstm} S.~Hochreiter and J.~Schmidhuber. Long short-term memory. \emph{Neural Computation}, 9(8):1735--1780, 1997.
+\bibitem{adamw} I.~Loshchilov and F.~Hutter. Decoupled weight decay regularization. In \emph{ICLR}, 2019.
+\bibitem{shap} S.~M.~Lundberg and S.-I.~Lee. A unified approach to interpreting model predictions. In \emph{NeurIPS}, 2017.
+\end{thebibliography}
+
+\end{document}

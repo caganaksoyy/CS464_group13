@@ -129,3 +129,23 @@ def test_notebooks_02_to_05_final_phase(storage: Path) -> None:
     assert {"xgb_tuned", "transformer", "majority"} <= set(final["model"])
     share = pd.read_csv(out / "album_shared_share.csv", index_col=0)
     assert (share["album"] == 0).all()          # album-disjoint split shares no album group
+
+
+@pytest.mark.slow
+def test_notebook_06_ta_feedback(storage: Path) -> None:
+    import pandas as pd
+    v2 = storage / "results" / "v2"
+    run_notebook("02_protocol_v2_classical.ipynb")
+    run_notebook("03_sequence_models.ipynb")
+    run_notebook("06_ta_feedback.ipynb")
+    out = next((v2 / "ta_feedback").iterdir())
+    for name in ("feature_summary.csv", "class_counts.csv", "feature_separation.csv",
+                 "feature_separation.png", "feature_means_by_pianist.csv", "feature_boxplots.png",
+                 "feature_histograms.png", "feature_correlation.png", "lstm_grid_val.csv",
+                 "lstm_loss_curves.png", "lstm_loss_analysis.csv", "lstm_tuned_vs_models.csv",
+                 "run_info.json"):
+        assert (out / name).exists(), name
+    assert len(pd.read_csv(out / "lstm_grid_val.csv")) == 4          # tiny grid: 2 x 2
+    assert len(pd.read_csv(out / "lstm_tuned_runs.csv")) == 3          # 3 seeds, tested once
+    # notebook 05 reads only results/v2/sequence, which the tuning runs do not touch
+    assert not list((v2 / "sequence").glob("h*"))
