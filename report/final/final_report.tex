@@ -44,7 +44,7 @@ Mehmet Kaan Bakacak & (22203099)
 We identify which pianist played a classical piano performance from 20-second segments of its MIDI transcription (ATEPP v1.2).
 Because many pianists recorded the same pieces, a model has to rely on \emph{how} the music is played rather than on \emph{what} is played.
 We compare a majority-class baseline, logistic regression, XGBoost on 43 handcrafted expressive features (default and validation-tuned) and three PyTorch sequence models (a CNN on piano rolls, a bidirectional LSTM and a Transformer on note sequences) under one frozen evaluation protocol.
-On compositions never seen in training, tuned XGBoost identifies the pianist of a performance with \textbf{81.4\,\% accuracy} among 5 pianists (macro-F1 0.808; chance 0.20, majority class 0.34) and 74.3\,\% among 10 (chance 0.10); the best sequence model (CNN) reaches 75.1\,\%.
+On compositions never seen in training, tuned XGBoost identifies the pianist of a performance with \textbf{81.4\,\% accuracy} among 5 pianists (macro-F1 0.808; chance 0.20, majority class 0.34) and 74.3\,\% among 10 (chance 0.10); the best sequence model (CNN) reaches 79.3\,\% after training for the full 25 epochs.
 We then ask whether the models recognise pianists or their recordings.
 When whole albums and their re-releases are held out, accuracy drops to 55.5\,\%; inside the work-disjoint test set, performances whose album also occurs in training are recognised more often (82.8\,\% vs.\ 68.1\,\%).
 Re-released copies of the same recording show that pedal and velocity features are the ones that change with recording and transcription conditions, and removing them lowers macro-F1 from 0.81 to 0.59.
@@ -183,7 +183,7 @@ This observation shaped the evaluation protocol and the analyses of Section~\ref
 \begin{itemize}
 \item \textbf{Platform.} Google Colab with Google Drive as persistent storage; CPU runtime for the feature models and analyses, a Tesla T4 GPU for the sequence models. Long notebooks are resumable after a disconnect.
 \item \textbf{Libraries.} Python 3.13, NumPy 2.4, pandas 2.2, PyArrow, scikit-learn 1.6~\cite{sklearn}, XGBoost 3.4~\cite{xgboost}, PyTorch 2.14~\cite{pytorch}, SHAP 0.54~\cite{shap}, pretty\_midi~\cite{prettymidi}, Matplotlib.
-\item \textbf{Repository.} \url{https://github.com/caganaksoyy/CS464_group13}: a Python package (\texttt{src/pianist\_id}: data loading, protocol, features, models, evaluation, analysis) and thin notebooks: \texttt{00} data audit, \texttt{01} progress-report XGBoost, \texttt{02} protocol v2 and classical models, \texttt{03} sequence models, \texttt{04} ablations, \texttt{05} analyses. All parameters are in YAML files under \texttt{configs/}; design decisions are logged in \texttt{docs/DECISIONS.md}.
+\item \textbf{Repository.} \url{https://github.com/caganaksoyy/CS464_group13}: a Python package (\texttt{src/pianist\_id}: data loading, protocol, features, models, evaluation, analysis) and thin notebooks: \texttt{00} data audit, \texttt{01} progress-report XGBoost, \texttt{02} protocol v2 and classical models, \texttt{03} sequence models, \texttt{04} ablations, \texttt{05} analyses, \texttt{06} TA feedback (feature statistics, LSTM grid, CNN with 25 epochs). All parameters are in YAML files under \texttt{configs/}; design decisions are logged in \texttt{docs/DECISIONS.md}.
 \item \textbf{Reproducibility.} Fixed seeds 0, 1, 2. Every run folder stores its configuration, package versions, git commit, the split-manifest hash, per-performance predictions and metrics. A pytest suite builds a synthetic ATEPP-like archive and runs every notebook end to end in a small mode.
 \end{itemize}
 
@@ -243,7 +243,7 @@ A note $i$ is described by its onset within the window, log duration, log inter-
 \item \textbf{Transformer (timing only).} An input ablation: velocity replaced by a constant and pedal states by zero, so the model sees only pitch and timing.
 \end{itemize}
 Training: weighted cross-entropy, AdamW~\cite{adamw} (weight decay 0.01) with 500 warm-up steps and cosine decay, batch size 64, mixed precision, gradient clipping at 1.0, at most 25 epochs, early stopping on validation performance macro-F1 (patience 5).
-The learning rate was chosen from a two-value grid on the seed-0 validation set (Transformer $10^{-3}$, CNN $3\cdot10^{-3}$, timing-only Transformer $3\cdot10^{-4}$, LSTM $10^{-3}$).
+The learning rate was chosen on the seed-0 validation set from a two-value grid for the Transformer ($10^{-3}$), the CNN ($3\cdot10^{-3}$) and the timing-only Transformer ($3\cdot10^{-4}$); the first LSTM run used a single value, $10^{-3}$.
 After the progress-report feedback we tuned the two strongest networks further (notebook 06): the LSTM over hidden size $\{32,64,128\}\times$ learning rate $\{3\cdot10^{-4},10^{-3},3\cdot10^{-3}\}$, selected on seed-0 validation (best: hidden 128, $3\cdot10^{-3}$), and the CNN trained for the full 25 epochs (patience 25) with the best validation epoch kept, instead of stopping after 5 epochs without improvement.
 
 % =====================================================================
